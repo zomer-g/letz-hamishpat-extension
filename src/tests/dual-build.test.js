@@ -70,6 +70,9 @@ async function run(t) {
     t.eq('the package still has the right version', packedMf.version, chrome.version);
   }
 
+  const ff = firefoxManifest();
+  t.ok('the Firefox manifest has no key', !('key' in ff));
+
   // AMO asks for "Notes to Reviewer" on EVERY version, and — because the
   // package carries minified third-party libraries — for build instructions
   // that reproduce an exact copy. Generating them with the package is what
@@ -94,8 +97,6 @@ async function run(t) {
     t.ok('notes live in dist/, not in the package', notesPath.indexOf(path.join('dist', 'AMO')) !== -1);
   }
 
-  const ff = firefoxManifest();
-  t.ok('the Firefox manifest has no key', !('key' in ff));
 
   t.section('dual-build: Firefox manifest satisfies AMO');
   {

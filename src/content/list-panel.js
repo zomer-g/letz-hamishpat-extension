@@ -62,6 +62,28 @@
   const CLEANUP_COOLDOWN_S = 120;
   const CLEANUP_MAX_PASSES = 8;
 
+  // Every request to the portal gets a deadline. Without one, a run could hang
+  // FOREVER: once Net HaMishpat's burst limit engages it can accept the
+  // connection and simply never answer, and `await fetch()` has no timeout of
+  // its own — so the loop stopped mid-document with the panel stuck on "בטל"
+  // and no way to start anything else. Reported live on a 66-document run that
+  // downloaded 64 and then never came back. An abort throws, which the retry
+  // and cleanup logic already knows how to handle.
+  const NET_TIMEOUT_MS = 60000;
+  async function fetchT(url, opts, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms || NET_TIMEOUT_MS);
+    try {
+      return await fetch(url, Object.assign({}, opts || {}, { signal: ctl.signal }));
+    } catch (e) {
+      // Give the caller something it can report instead of a bare DOMException.
+      if (e && e.name === 'AbortError') throw new Error('הבקשה לנט המשפט נתקעה (פסק זמן)');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // ── panel ────────────────────────────────────────────────────────────
   initListPanel();
 
@@ -389,10 +411,15 @@
     const dests = activeDestinations();
     state.busy = true; state.cancel = false; setDownloadLabel('בטל'); refreshCount();
     startKeepAlive(); // keep the F5/SAML session warm across cleanup cooldowns
-
+    // EVERYTHING below runs inside try/finally. Without it, any unexpected throw
+    // left state.busy stuck at true: the button stayed "בטל" forever, pressing
+    // it only set a cancel flag nothing was reading any more, and no new
+    // download could be started until the page was reloaded. That is what
+    // "it never came back" looked like after a run wedged mid-document.
+    try {
     state.items = adapter.listAllItems(document);
     let chosen = state.items.filter((it) => state.selected.has(it.docId));
-    if (!chosen.length) { finishRun(); setStatus('לא נמצאו פריטים.', 'error'); return; }
+    if (!chosen.length) { setStatus('לא נמצאו פריטים.', 'error'); return; }
 
     const caseId = adapter.readCaseId(document) || 'תיק';
     const today = new Date().toISOString().slice(0, 10);
@@ -404,7 +431,7 @@
     const totalChosen = chosen.length;
     const already = chosen.filter((it) => done.has(it.docId)).length;
     chosen = chosen.filter((it) => !done.has(it.docId));
-    if (!chosen.length) { clearDone(pkey); finishRun(); setStatus('כל ' + totalChosen + ' המסמכים שנבחרו כבר הורדו בריצה קודמת.'); return; }
+    if (!chosen.length) { clearDone(pkey); setStatus('כל ' + totalChosen + ' המסמכים שנבחרו כבר הורדו בריצה קודמת.'); return; }
     if (already) setStatus('ממשיך מריצה קודמת — דילוג על ' + already + ' שכבר הורדו.');
 
     // List label (the folder/category the docs came from) for naming.
@@ -617,7 +644,14 @@
       clearDone(pkey);
       setStatus('✓ הסתיים — ' + ok + ' מסמכים. ' + summary.join(' · '), '');
     }
-    finishRun();
+    } catch (e) {
+      // Surface it instead of dying silently — and keep the progress record so
+      // pressing "הורדה" again resumes rather than restarting.
+      setStatus('⚠ ההורדה נעצרה בשגיאה: ' + ((e && e.message) || e) +
+        '. מה שכבר ירד נשמר — לחצ/י "הורדה" שוב כדי להמשיך מהנקודה.', 'error');
+    } finally {
+      finishRun();   // ALWAYS: releases the panel and stops the keep-alive
+    }
   }
 
   function wsleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -652,7 +686,9 @@
     try {
       const base = keepAliveUrl();
       if (!base) return; // better no ping than a request that disturbs the session
-      fetch(base, { credentials: 'include', cache: 'no-store' }).catch(function () {});
+      // Bounded too, so a stalled ping can't pile up pending requests across a
+      // long run. Fire-and-forget: its failure must never affect the download.
+      fetchT(base, { credentials: 'include', cache: 'no-store' }, 15000).catch(function () {});
     } catch (e) {}
   }
   function startKeepAlive() { stopKeepAlive(); pingKeepAlive(); _keepAliveTimer = setInterval(pingKeepAlive, 180000); }
@@ -723,7 +759,7 @@
     const req = adapter.getNativeBulkRequest(items, document);
     const body = new URLSearchParams(req.body);
     if (vsRef.vs) Object.keys(vsRef.vs).forEach((k) => body.set(k, vsRef.vs[k]));
-    const res = await fetch(req.url, { method: 'POST', credentials: 'include', headers: req.headers, body: body.toString() });
+    const res = await fetchT(req.url, { method: 'POST', credentials: 'include', headers: req.headers, body: body.toString() });
     if (res.status === 401) return { sessionExpired: true };
     const html = await res.text();
     // The court SSO returns a SAML logout / login.gov.il interstitial (HTTP 200,
@@ -734,7 +770,7 @@
     // Success FIRST: if the site produced a DownloadDocuments URL, fetch the file.
     const m = html.match(/window\.open\(\s*['"]([^'"]*DownloadDocuments[^'"]+)['"]/i);
     if (m) {
-      const dl = await fetch(new URL(m[1].replace(/&amp;/g, '&'), location.href).href, { credentials: 'include' });
+      const dl = await fetchT(new URL(m[1].replace(/&amp;/g, '&'), location.href).href, { credentials: 'include' });
       if (!dl.ok) return { fail: true };
       const blob = await dl.blob();
       if (!blob || blob.size < 64) return { fail: true };
@@ -1064,7 +1100,7 @@
     form.querySelectorAll('input[type=hidden]').forEach((inp) => body.append(inp.name, inp.value || ''));
     body.set('__EVENTTARGET', item.postbackTarget || '_ctl0:btnDocument');
     body.set('__EVENTARGUMENT', arg);
-    const res = await fetch(form.action, {
+    const res = await fetchT(form.action, {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
@@ -1099,7 +1135,7 @@
     // page, so no document was ever fetched and the run fell into the cleanup
     // cooldown as if the court had throttled us.
     const base = (CD.appRoot && CD.appRoot()) || '/Ngcs.Web.Secured';
-    const res = await fetch(base + '/Viewer/NGCSViewerPage.aspx/GetAllImages', {
+    const res = await fetchT(base + '/Viewer/NGCSViewerPage.aspx/GetAllImages', {
       method: 'POST', credentials: 'include',
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ documentNumber: dn, startPage: 1 }),
@@ -1126,11 +1162,17 @@
     if (s.startsWith('/9j/')) return 'data:image/jpeg;base64,' + s;
     return 'data:image/png;base64,' + s;
   }
+  // Bounded, like every network call: a data URL the decoder neither accepts
+  // nor rejects would otherwise leave this promise pending forever and freeze
+  // the whole run with no error to report.
   function loadImg(dataUrl) {
     return new Promise((resolve, reject) => {
       const im = new Image();
-      im.onload = () => resolve(im);
-      im.onerror = () => reject(new Error('image decode failed'));
+      let done = false;
+      const settle = (fn, arg) => { if (done) return; done = true; clearTimeout(timer); fn(arg); };
+      const timer = setTimeout(() => settle(reject, new Error('פענוח התמונה נתקע (פסק זמן)')), 30000);
+      im.onload = () => settle(resolve, im);
+      im.onerror = () => settle(reject, new Error('image decode failed'));
       im.src = dataUrl;
     });
   }

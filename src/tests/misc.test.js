@@ -71,6 +71,48 @@ function run(t) {
     t.eq('every download anchor is attached first', offenders.join(', '), '');
   }
 
+  // A 66-document run downloaded 64, hit Net HaMishpat's burst limit, and never
+  // came back — the panel stayed locked on "בטל" until the page was reloaded.
+  // Two independent causes, both pinned here.
+  t.section('download runs cannot wedge: timeouts + guaranteed release');
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const { EXT_ROOT } = require('./helpers/env.js');
+    const src = fs.readFileSync(path.join(EXT_ROOT, 'content', 'list-panel.js'), 'utf8');
+    const lines = src.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l));
+    const code = lines.join('\n');
+
+    // 1. Every request to the portal must carry a deadline. `await fetch()` has
+    //    no timeout of its own, and the burst limiter can accept a connection
+    //    and never answer — stalling the loop with no error to catch.
+    const bare = lines
+      .map((l, i) => [i + 1, l])
+      .filter(([, l]) => /(^|[^A-Za-z])fetch\s*\(/.test(l) && !/fetchT\s*\(/.test(l))
+      // the wrapper itself is the one place a bare fetch is correct
+      .filter(([, l]) => !/signal:\s*ctl\.signal/.test(l))
+      .map(([n]) => n);
+    t.eq('no un-timed fetch left in the download paths', bare.join(', '), '');
+    t.ok('the wrapper aborts on a deadline', /AbortController/.test(code));
+
+    // 2. The panel must be released no matter how the run ends. Without the
+    //    finally, state.busy stayed true forever and nothing could be started.
+    // Scoped to startDownload itself — a `finally` belonging to some later
+    // function would otherwise satisfy a looser check and prove nothing.
+    const from = code.indexOf('async function startDownload');
+    const next = code.indexOf('\n  function wsleep', from);
+    const run = code.slice(from, next > from ? next : undefined);
+    t.ok('startDownload releases the panel in a finally',
+      /finally\s*\{\s*finishRun\(\)/.test(run));
+    t.ok('and finishRun is not left as the only happy-path call',
+      (run.match(/finishRun\(\)/g) || []).length === 1);
+
+    // 3. Image decoding is bounded as well — a data URL that never fires
+    //    onload or onerror would freeze the run just as effectively.
+    const img = code.slice(code.indexOf('function loadImg'));
+    t.ok('loadImg has a timeout', /setTimeout/.test(img.slice(0, 500)));
+  }
+
   // The same endpoint exists under each portal's own application root. Asking
   // the public host for a secured path is answered by the site's WAF with
   // "חסימת בקשה לא מורשית" — verified live — which the downloader read as the
