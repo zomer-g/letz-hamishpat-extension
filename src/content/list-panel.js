@@ -41,7 +41,7 @@
   const hearingsAdapter = CD.adapters && CD.adapters['net-court-hearings'];
   if (hearingsAdapter && hearingsAdapter.detectMode(document)) return;
 
-  const state = { items: [], selected: new Set(), busy: false, cancel: false, els: {}, obs: null, raf: false, settings: null, recipe: null, docFormat: 'pdf', lastClickRowIndex: null, wordSlowIndex: false, nameByTitle: false, defenseMode: false };
+  const state = { items: [], selected: new Set(), busy: false, cancel: false, els: {}, obs: null, raf: false, settings: null, recipe: null, docFormat: 'pdf', lastClickRowIndex: null, wordSlowIndex: false, nameByTitle: false, defenseMode: false, sessionLost: false };
 
   // Word download is processed IN-PAGE in batches of ≤5 (the site's limit); its
   // postback is a partial/AJAX one (no reload), so we clear + re-tick per batch.
@@ -556,15 +556,20 @@
       if (pass > 1) {
         const cd = CLEANUP_COOLDOWN_S + (pass - 2) * 60; // escalate the wait: 120s, 180s, 240s…
         for (let s = cd; s > 0 && !state.cancel; s--) {
+          // The keep-alive probes the session while we wait; if it reports the
+          // login page there is nothing left to wait for.
+          if (state.sessionLost) break;
           setStatus('סבב ניקוי ' + (pass - 1) + ': ממתין ' + s + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…');
           await wsleep(1000);
         }
         if (state.cancel) break;
+        if (state.sessionLost) { sessionExpired = true; break; }
       }
       const before = pending.length;
       const stillFailed = [];
       for (let i = 0; i < pending.length; i++) {
         if (state.cancel || sessionExpired) { for (let j = i; j < pending.length; j++) stillFailed.push(pending[j]); break; }
+        if (state.sessionLost) { sessionExpired = true; for (let j = i; j < pending.length; j++) stillFailed.push(pending[j]); break; }
         const it = pending[i];
         setStatus((pass > 1 ? 'סבב ניקוי ' + (pass - 1) + ' — ' : '') + 'מעבד ' + (ok + 1) + '/' + totalChosen + ': ' + (it.title || '').slice(0, 40) + '…');
         const okItem = await processOne(it);
@@ -623,7 +628,10 @@
     }
 
     if (sessionExpired) {
-      setStatus('⚠ פג תוקף הסשן אחרי ' + ok + ' מסמכים. מה שהוכן נשמר. יש להתחבר מחדש וללחוץ "הורדה" שוב — נמשיך מהנקודה הזו. ' + summary.join(' · '), 'error');
+      setStatus('⚠ פג תוקף ההזדהות אחרי ' + ok + ' מסמכים — נט המשפט ניתקה את הסשן. ' +
+        (fail ? fail + ' מסמכים נותרו. ' : '') +
+        'כל מה שהוכן נשמר: התחבר/י מחדש בלשונית זו ולחצ/י "הורדה" שוב — ההורדה תמשיך ' +
+        'מהמסמך שבו נעצרה ולא תתחיל מהתחלה. ' + summary.join(' · '), 'error');
     } else if (state.cancel) {
       setStatus('בוטל. ' + ok + ' מסמכים הוכנו ונשמרו. ' + summary.join(' · '));
     } else if (viewerRefused) {
@@ -663,35 +671,62 @@
   // resource every ~3 min while a download is active to reset the idle timer.
   // (Cannot extend an absolute session lifetime — that needs re-login.)
   let _keepAliveTimer = null;
-  // Pick a STATIC asset (css/js/image) to ping. The old selector required the
-  // literal "court.gov.il" in the attribute — but both portals reference their
-  // assets root-relatively ("/Ngcs.Web.Secured/Scripts/jquery.js?V=…"), so it
-  // matched NOTHING on either one (verified live) and fell through to
-  // location.href. That made the "keep-alive" issue a GET of the ASP.NET
-  // application page itself, with a junk "?_cdka=" parameter, immediately on
-  // pressing download and every 3 minutes after — a page request that mutates
-  // server-side state, aimed at a bot-protected portal. Match on the element,
-  // not on the host, and resolve to an absolute URL via .href/.src.
-  function keepAliveUrl() {
-    const els = document.querySelectorAll('link[rel="stylesheet"][href], script[src], img[src]');
-    for (const el of els) {
-      const u = el.href || el.src; // absolute, resolved by the DOM
-      // Same-origin and a real static file — never an .aspx page.
-      if (!u || u.indexOf(location.origin + '/') !== 0) continue;
-      if (/\.(css|js|png|gif|jpe?g|svg|woff2?)(\?|$)/i.test(u)) return u;
-    }
-    return null; // nothing safe to ping → skip the ping entirely
+  // 90s, not 3 minutes: the gaps this has to cover are the cleanup cooldowns,
+  // and a heavy case strings enough of them together to cross the SSO idle
+  // timeout. Reported from the field on a 66-document run.
+  const KEEPALIVE_MS = 90000;
+
+  // WHAT TO PING — this matters more than it looks.
+  //
+  // A static .css/.js is the safest thing to request, and that is what this used
+  // to fetch. But static files are served without entering the ASP.NET session
+  // pipeline, so pinging one very likely does NOT reset the session's idle
+  // timer: the keep-alive looked alive while renewing nothing.
+  //
+  // The viewer's WebMethod is the better target. It is a POST to a real .aspx,
+  // so it traverses the full authenticated pipeline (F5/SSO and the app), and
+  // with a dummy document number it is inert — verified live against both
+  // portals, where it answers 200 {"d":[]} and changes nothing. Tiny response,
+  // no page state touched, indistinguishable from ordinary app traffic.
+  function keepAliveRequest() {
+    const root = (CD.appRoot && CD.appRoot()) || '';
+    if (!root) return null;
+    return {
+      url: root + '/Viewer/NGCSViewerPage.aspx/GetAllImages',
+      init: {
+        method: 'POST', credentials: 'include', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Requested-With': 'XMLHttpRequest' },
+        // A well-formed but non-existent document number. A MALFORMED body gets
+        // the WAF block page instead — verified — so keep the shape valid.
+        body: JSON.stringify({ documentNumber: '00000000000000000000000000000000', startPage: 1 }),
+      },
+    };
   }
-  function pingKeepAlive() {
+  // The ping doubles as a session PROBE. Previously a session that died during a
+  // cooldown was only discovered by the next document request, minutes later —
+  // and if the run was wedged, never. Now the loops see it immediately.
+  async function pingKeepAlive() {
     try {
-      const base = keepAliveUrl();
-      if (!base) return; // better no ping than a request that disturbs the session
-      // Bounded too, so a stalled ping can't pile up pending requests across a
-      // long run. Fire-and-forget: its failure must never affect the download.
-      fetchT(base, { credentials: 'include', cache: 'no-store' }, 15000).catch(function () {});
-    } catch (e) {}
+      const req = keepAliveRequest();
+      if (!req) return;
+      const res = await fetchT(req.url, req.init, 15000);
+      const body = await res.text();
+      if (res.status === 401 ||
+          /nidp\/saml2|login\.gov\.il|does not support JavaScript, press the Continue/i.test(body)) {
+        state.sessionLost = true;
+      }
+    } catch (e) {
+      // A failed ping proves nothing on its own — the network blips, the WAF
+      // throttles. Never abort a run over it; only a positive login-page match
+      // counts as "the session is gone".
+    }
   }
-  function startKeepAlive() { stopKeepAlive(); pingKeepAlive(); _keepAliveTimer = setInterval(pingKeepAlive, 180000); }
+  function startKeepAlive() {
+    stopKeepAlive();
+    state.sessionLost = false;
+    pingKeepAlive();
+    _keepAliveTimer = setInterval(pingKeepAlive, KEEPALIVE_MS);
+  }
   function stopKeepAlive() { if (_keepAliveTimer) { clearInterval(_keepAliveTimer); _keepAliveTimer = null; } }
 
   // ASP.NET hands a NEW __VIEWSTATE/__EVENTVALIDATION in every postback response;
@@ -895,10 +930,12 @@
           if (pass > 1) {
             const cd = CLEANUP_COOLDOWN_S + (pass - 2) * 60; // escalate: 120s, 180s, 240s…
             for (let s = cd; s > 0 && !state.wordCancel; s--) {
+              if (state.sessionLost) break;
               showWordMask('סבב ניקוי ' + (pass - 1) + ': ממתין ' + s + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…', ok / total);
               await wsleep(1000);
             }
             if (state.wordCancel) break;
+            if (state.sessionLost) { sessionExpired = true; break; }
           }
           const before = pending.length;
           const stillFailed = [];

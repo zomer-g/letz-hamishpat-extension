@@ -71,6 +71,43 @@ function run(t) {
     t.eq('every download anchor is attached first', offenders.join(', '), '');
   }
 
+  // A 66-document run wedged, and while it was wedged NO session-bearing request
+  // went out, so the SSO session idled away — the user got "פג תוקף הסשן" only
+  // after a long freeze. Heavier cases string enough cooldowns together to reach
+  // the same place without any freeze at all.
+  t.section('keep-alive: renews the session and reports when it is gone');
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const { EXT_ROOT } = require('./helpers/env.js');
+    const src = fs.readFileSync(path.join(EXT_ROOT, 'content', 'list-panel.js'), 'utf8');
+    const code = src.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n');
+    const ka = code.slice(code.indexOf('function keepAliveRequest'), code.indexOf('function stopKeepAlive'));
+
+    // A static asset is served without entering the ASP.NET session pipeline, so
+    // pinging one renews nothing while looking like it works.
+    t.ok('does not ping a static asset', !/\.(css|js|png)['"]/.test(ka));
+    t.ok('pings a real application endpoint', /NGCSViewerPage\.aspx\/GetAllImages/.test(ka));
+    t.ok('derived from the page, not a hard-coded portal', /appRoot/.test(ka));
+    // A malformed body gets the WAF block page instead of a harmless answer.
+    t.ok('sends a well-formed document number', /documentNumber/.test(ka));
+
+    // The ping is also the probe: a session that dies mid-cooldown must be seen
+    // at once, not minutes later on the next document.
+    // Matched as plain substrings: in the source these live inside a regex
+    // literal, so the dots are backslash-escaped.
+    t.ok('detects the SSO login interstitial',
+      ka.indexOf('login') !== -1 && ka.indexOf('nidp') !== -1);
+    t.ok('and a 401', /res\.status === 401/.test(ka));
+    t.ok('records it for the run loops', /state\.sessionLost\s*=\s*true/.test(ka));
+    t.ok('a failed ping alone does not abort', /catch \(e\)/.test(ka));
+
+    // Both loops must act on it rather than sitting out the full cooldown.
+    t.ok('cooldowns break out on session loss',
+      (code.match(/if \(state\.sessionLost\)/g) || []).length >= 4);
+    t.ok('the interval covers a cooldown', /KEEPALIVE_MS\s*=\s*90000/.test(code));
+  }
+
   // A 66-document run downloaded 64, hit Net HaMishpat's burst limit, and never
   // came back — the panel stayed locked on "בטל" until the page was reloaded.
   // Two independent causes, both pinned here.
@@ -196,22 +233,27 @@ function run(t) {
     t.eq('reports unavailability instead', /אינם זמינים כ-Word/.test(code), true);
   }
 
-  // The keep-alive selector required the literal "court.gov.il" in the asset
-  // attribute, but both portals reference assets root-relatively — so it matched
-  // NOTHING on either one and fell through to location.href. The "light ping"
-  // was therefore a GET of the ASP.NET application page itself, carrying a junk
-  // query parameter, fired at a bot-protected portal every 3 minutes.
-  t.section('keep-alive pings a static asset, never the application page');
+  // The keep-alive's ORIGINAL sin: its selector required the literal
+  // "court.gov.il" in the asset attribute, but both portals reference assets
+  // root-relatively — so it matched nothing and fell through to location.href,
+  // making the "light ping" a GET of the ASP.NET application page itself with a
+  // junk query parameter, aimed at a bot-protected portal.
+  //
+  // Pinging a static asset instead fixed that but created a quieter problem —
+  // static files skip the session pipeline, so the ping renewed nothing. What
+  // must hold in BOTH designs is only this: never the application page, never a
+  // fabricated cache-buster. The positive requirements now live in
+  // 'keep-alive: renews the session and reports when it is gone'.
+  t.section('keep-alive never pokes the application page');
   {
     const fs = require('fs');
     const path = require('path');
     const { EXT_ROOT } = require('./helpers/env.js');
     const src = fs.readFileSync(path.join(EXT_ROOT, 'content', 'list-panel.js'), 'utf8');
     const code = src.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n');
-    const fn = code.slice(code.indexOf('function keepAliveUrl'), code.indexOf('function startKeepAlive'));
+    const fn = code.slice(code.indexOf('function keepAliveRequest'), code.indexOf('function startKeepAlive'));
     t.eq('no location.href fallback', /location\.href/.test(fn), false);
     t.eq('no _cdka cache-buster on the request', /_cdka/.test(code), false);
-    t.eq('restricted to static file extensions', /css\|js\|png/.test(fn), true);
   }
 
   // Dead code: this never had a caller, and duplicated the Word path badly
