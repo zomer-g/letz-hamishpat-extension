@@ -71,6 +71,54 @@ async function run(t) {
     t.eq('every download anchor is attached first', offenders.join(', '), '');
   }
 
+  // The resume record is keyed per CASE, but a run covers whatever the user
+  // ticked. Finishing used to wipe the whole key, so downloading 3 decisions out
+  // of 485 discarded the "already fetched" mark for the other 482 and the next
+  // full run restarted from zero. Observed live: a wasted 33-minute
+  // re-download. Finishing must forget only the ids the run was about.
+  t.section('resume record: a partial run forgets only its own documents');
+  {
+    // Mirrors forgetDone() in list-panel.js.
+    function forgetDone(store, key, doneSet, ids) {
+      for (const id of ids) doneSet.delete(String(id));
+      if (doneSet.size) store[key] = new Set(doneSet); else delete store[key];
+    }
+    const KEY = 'cd_progress_21212-08-21';
+
+    // 483 downloaded by an earlier interrupted run.
+    const all = new Set(Array.from({ length: 483 }, (_v, i) => 'doc' + i));
+    const store = { [KEY]: new Set(all) };
+
+    // The user now ticks 3 of them and that run succeeds.
+    const done = new Set(all);
+    forgetDone(store, KEY, done, ['doc0', 'doc1', 'doc2']);
+
+    t.ok('the record survives', !!store[KEY]);
+    t.eq('only the three are forgotten', store[KEY].size, 480);
+    t.eq('a document outside the selection is still remembered', store[KEY].has('doc482'), true);
+    t.eq('and the three can be fetched again', store[KEY].has('doc0'), false);
+
+    // A run covering everything still resets, so a repeat click re-downloads.
+    const done2 = new Set(store[KEY]);
+    forgetDone(store, KEY, done2, Array.from(store[KEY]));
+    t.eq('a whole-folder run clears the key', store[KEY], undefined);
+  }
+
+  t.section('resume record: finishing never wipes the whole case');
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const { EXT_ROOT } = require('./helpers/env.js');
+    const src = fs.readFileSync(path.join(EXT_ROOT, 'content', 'list-panel.js'), 'utf8');
+    const code = src.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n');
+    // clearDone may only be reached THROUGH forgetDone, which decides based on
+    // what is left — never called directly by a completion path.
+    const calls = (code.match(/clearDone\(/g) || []).length;
+    t.eq('clearDone is only defined and used inside forgetDone', calls, 2);
+    t.ok('completion goes through forgetDone', /forgetDone\(pkey, done, runIds\)/.test(code));
+    t.ok('the run records which ids it owns', /const runIds = chosen\.map/.test(code));
+  }
+
   // THE bug behind "it went into cooldown and never came back". The cooldown
   // counted 120 separate one-second sleeps; a background tab gets intensive
   // timer throttling (~one wake per minute), so those 120 ticks took about two

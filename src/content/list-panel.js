@@ -384,6 +384,26 @@
   }
   function clearDone(key) { try { chrome.storage.local.remove(key); } catch (e) {} }
 
+  // Forget ONLY the documents this run was about, keeping the rest of the
+  // case's resume record intact.
+  //
+  // The record is keyed per CASE, but a run covers whatever the user ticked. A
+  // successful run used to wipe the whole key — so downloading 3 decisions out
+  // of 485 discarded the "already fetched" mark for the other 482, and the next
+  // full run started from zero instead of picking up the handful still missing.
+  // Observed live: it cost a complete 33-minute re-download.
+  //
+  // Removing just this run's ids preserves both behaviours — re-clicking a
+  // finished selection downloads it again, and everything outside the selection
+  // still resumes. When nothing is left, drop the key so storage stays clean.
+  function forgetDone(key, doneSet, ids) {
+    try {
+      for (const id of ids) doneSet.delete(String(id));
+      if (doneSet.size) saveDone(key, doneSet);
+      else clearDone(key);
+    } catch (e) {}
+  }
+
   // ── download → stream per-doc to destinations; split ZIP into parts ──────
   async function startDownload() {
     // If already running, treat the button as Cancel.
@@ -429,9 +449,16 @@
     const pkey = progressKey(caseId);
     const done = await loadDone(pkey);
     const totalChosen = chosen.length;
+    // What this run is responsible for — captured BEFORE the record narrows it,
+    // so finishing can forget exactly these and nothing else.
+    const runIds = chosen.map((it) => String(it.docId));
     const already = chosen.filter((it) => done.has(it.docId)).length;
     chosen = chosen.filter((it) => !done.has(it.docId));
-    if (!chosen.length) { clearDone(pkey); setStatus('כל ' + totalChosen + ' המסמכים שנבחרו כבר הורדו בריצה קודמת.'); return; }
+    if (!chosen.length) {
+      forgetDone(pkey, done, runIds);
+      setStatus('כל ' + totalChosen + ' המסמכים שנבחרו כבר הורדו בריצה קודמת. לחיצה נוספת על "הורדה" תוריד אותם שוב.');
+      return;
+    }
     if (already) setStatus('ממשיך מריצה קודמת — דילוג על ' + already + ' שכבר הורדו.');
 
     // List label (the folder/category the docs came from) for naming.
@@ -647,7 +674,7 @@
       setStatus('⚠ הסתיים — ' + ok + ' מסמכים. ' + summary.join(' · ') + ' · ' + fail + ' נכשלו' +
         (lastErr ? ' (' + lastErr + ')' : '') + '. לחצ/י "הורדה" שוב כדי להמשיך מהם.', 'error');
     } else {
-      clearDone(pkey);
+      forgetDone(pkey, done, runIds);
       setStatus('✓ הסתיים — ' + ok + ' מסמכים. ' + summary.join(' · '), '');
     }
     } catch (e) {
