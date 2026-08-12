@@ -2,7 +2,7 @@
 // from list-panel.js processOne() (which can't be loaded standalone — it needs
 // JSZip/jsPDF/fetch). Kept as an executable spec of the intended behavior.
 
-function run(t) {
+async function run(t) {
   t.section('defense mode: first+last page slice');
   function defenseSlice(images, defense) {
     if (defense && images.length > 2) return [images[0], images[images.length - 1]];
@@ -71,6 +71,61 @@ function run(t) {
     t.eq('every download anchor is attached first', offenders.join(', '), '');
   }
 
+  // THE bug behind "it went into cooldown and never came back". The cooldown
+  // counted 120 separate one-second sleeps; a background tab gets intensive
+  // timer throttling (~one wake per minute), so those 120 ticks took about two
+  // HOURS. Measured live on a 485-document run: the counter moved 2 seconds in
+  // 97, then 0 in 20 — with document.hidden === true. Long enough for the SSO
+  // session to expire, which is how it surfaced as "פג תוקף הסשן".
+  //
+  // Re-implemented as an executable spec: the same deadline logic, driven by a
+  // FAKE clock and a THROTTLED sleep, must still finish on wall-clock time.
+  t.section('cooldown survives background-tab timer throttling');
+  {
+    let now = 0;
+    const clock = () => now;
+    // Every sleep is throttled to a full minute, however little was asked for.
+    const throttledSleep = async () => { now += 60000; };
+
+    async function waitUntilElapsed(seconds, onTick, abort) {
+      const until = clock() + seconds * 1000;
+      while (clock() < until) {
+        if (abort && abort()) return;
+        onTick(Math.max(1, Math.ceil((until - clock()) / 1000)));
+        await throttledSleep();
+      }
+    }
+
+    const ticks = [];
+    await waitUntilElapsed(120, (left) => ticks.push(left), null);
+    // 120s at one wake per minute = 2 sleeps. The old tick-counting loop needed
+    // 120 of them — 120 minutes of real time.
+    t.eq('a 120s cooldown takes 2 throttled wakes, not 120', ticks.length, 2);
+    t.ok('and ends within one wake of the deadline', now <= 120000 + 60000);
+    t.eq('the countdown shows real seconds left', ticks[0], 120);
+    t.eq('and counts down by real time', ticks[1], 60);
+
+    // Aborting (cancel / session lost) must still get out immediately.
+    now = 0;
+    const t2 = [];
+    await waitUntilElapsed(120, (l) => t2.push(l), () => true);
+    t.eq('abort returns before any wait', t2.length, 0);
+  }
+
+  // …and the shipped code must be the deadline version, not tick counting.
+  t.section('cooldowns are wall-clock, not tick counted');
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const { EXT_ROOT } = require('./helpers/env.js');
+    const src = fs.readFileSync(path.join(EXT_ROOT, 'content', 'list-panel.js'), 'utf8');
+    const code = src.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n');
+    t.eq('no "for (let s = cd" countdown left', /for \(let s = cd/.test(code), false);
+    t.eq('both cooldowns use the deadline helper',
+      (code.match(/await waitUntilElapsed\(/g) || []).length, 2);
+    t.ok('the helper derives remaining time from a deadline', /until = Date\.now\(\)/.test(code));
+  }
+
   // A 66-document run wedged, and while it was wedged NO session-bearing request
   // went out, so the SSO session idled away — the user got "פג תוקף הסשן" only
   // after a long freeze. Heavier cases string enough cooldowns together to reach
@@ -102,9 +157,13 @@ function run(t) {
     t.ok('records it for the run loops', /state\.sessionLost\s*=\s*true/.test(ka));
     t.ok('a failed ping alone does not abort', /catch \(e\)/.test(ka));
 
-    // Both loops must act on it rather than sitting out the full cooldown.
-    t.ok('cooldowns break out on session loss',
-      (code.match(/if \(state\.sessionLost\)/g) || []).length >= 4);
+    // Both loops must act on it rather than sitting out the full cooldown —
+    // the cooldowns via waitUntilElapsed's abort callback, the document loops
+    // by checking directly.
+    t.ok('both cooldowns abort on session loss',
+      (code.match(/=>\s*state\.(cancel|wordCancel)\s*\|\|\s*state\.sessionLost/g) || []).length === 2);
+    t.ok('the run loops check it too',
+      (code.match(/if \(state\.sessionLost\)/g) || []).length >= 1);
     t.ok('the interval covers a cooldown', /KEEPALIVE_MS\s*=\s*90000/.test(code));
   }
 

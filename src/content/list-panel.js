@@ -555,13 +555,11 @@
       if (state.cancel || sessionExpired || !pending.length) break;
       if (pass > 1) {
         const cd = CLEANUP_COOLDOWN_S + (pass - 2) * 60; // escalate the wait: 120s, 180s, 240s…
-        for (let s = cd; s > 0 && !state.cancel; s--) {
-          // The keep-alive probes the session while we wait; if it reports the
-          // login page there is nothing left to wait for.
-          if (state.sessionLost) break;
-          setStatus('סבב ניקוי ' + (pass - 1) + ': ממתין ' + s + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…');
-          await wsleep(1000);
-        }
+        // The keep-alive probes the session while we wait; if it reports the
+        // login page there is nothing left to wait for.
+        await waitUntilElapsed(cd,
+          (left) => setStatus('סבב ניקוי ' + (pass - 1) + ': ממתין ' + left + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…'),
+          () => state.cancel || state.sessionLost);
         if (state.cancel) break;
         if (state.sessionLost) { sessionExpired = true; break; }
       }
@@ -663,6 +661,28 @@
   }
 
   function wsleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+  // Wait `seconds` of WALL-CLOCK time, reporting the real remaining time.
+  //
+  // The cooldowns used to count 120 separate one-second sleeps. In a background
+  // tab Chrome applies intensive timer throttling — roughly one wake per minute
+  // once the page has been hidden a while with no network activity — so those
+  // 120 ticks took about two HOURS instead of two minutes. Measured live on a
+  // 485-document run: the counter moved 2 seconds in 97, then 0 in 20. That is
+  // what "it went into cooldown and never came back" actually was: not a hang,
+  // a countdown running ~50× too slow, long enough for the SSO session to die.
+  //
+  // Deriving the remaining time from a deadline makes throttling harmless: a
+  // throttled sleep overshoots the end by at most one wake instead of
+  // multiplying the whole wait.
+  async function waitUntilElapsed(seconds, onTick, abort) {
+    const until = Date.now() + seconds * 1000;
+    while (Date.now() < until) {
+      if (abort && abort()) return;
+      onTick(Math.max(1, Math.ceil((until - Date.now()) / 1000)));
+      await wsleep(Math.min(1000, Math.max(50, until - Date.now())));
+    }
+  }
 
   // ── Session keep-alive ───────────────────────────────────────────────────
   // Net HaMishpat's F5/SAML session idles out after a period of NO requests.
@@ -929,11 +949,9 @@
           if (state.wordCancel || sessionExpired || !pending.length) break;
           if (pass > 1) {
             const cd = CLEANUP_COOLDOWN_S + (pass - 2) * 60; // escalate: 120s, 180s, 240s…
-            for (let s = cd; s > 0 && !state.wordCancel; s--) {
-              if (state.sessionLost) break;
-              showWordMask('סבב ניקוי ' + (pass - 1) + ': ממתין ' + s + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…', ok / total);
-              await wsleep(1000);
-            }
+            await waitUntilElapsed(cd,
+              (left) => showWordMask('סבב ניקוי ' + (pass - 1) + ': ממתין ' + left + 'ש׳ לאיפוס חסימת נט המשפט (' + pending.length + ' נותרו · ' + ok + ' הוכנו)…', ok / total),
+              () => state.wordCancel || state.sessionLost);
             if (state.wordCancel) break;
             if (state.sessionLost) { sessionExpired = true; break; }
           }
