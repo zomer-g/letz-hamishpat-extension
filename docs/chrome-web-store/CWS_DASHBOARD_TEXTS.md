@@ -1,7 +1,9 @@
 # CWS Developer Dashboard — Copy-Paste Texts
 
 > Paste these as-is into the Chrome Web Store Developer Dashboard. Order follows
-> the dashboard sections. Reflects extension version 0.17.4 (name: "לץ המשפט").
+> the dashboard sections. Reflects extension version 0.19.8 (name: "לץ המשפט").
+> **Nothing here has been applied to the dashboard.** The CWS API cannot edit
+> listing text or screenshots, so a person has to paste them in.
 
 ---
 
@@ -12,6 +14,7 @@
 | Homepage URL | `https://www.z-g.co.il/court-downloader` |
 | Privacy policy URL | `https://www.z-g.co.il/court-downloader/privacy` |
 | Terms of service URL | `https://www.z-g.co.il/court-downloader/terms` |
+| Support URL | `https://github.com/zomer-g/letz-hamishpat-extension/issues` |
 
 ---
 
@@ -24,57 +27,57 @@ https://www.z-g.co.il/court-downloader/privacy
 (Must resolve over HTTPS without login. Verified by reviewer.)
 
 ### Single Purpose Description
+Current text (still accurate for what it covers):
 ```
 The extension lets a user who is signed into Net HaMishpat (the Israeli courts portal, נט המשפט) download and save their own case materials that they select — case documents (saved as PDFs in a single ZIP file with a CSV index) and hearing schedules — to their own computer and/or to their own Google Drive, and optionally sync their own hearings to a Google Calendar they choose. One coherent purpose: downloading and saving the user's own case documents and hearings.
 ```
 
+**Proposed update (optional; your call).** The current text doesn't mention
+the judge calendar, quick case locate, source-case lookup or favorites, which
+have shipped since it was written. Changing the single-purpose text can
+trigger a fresh review, so it's listed here and not applied:
+```
+A work tool for Net HaMishpat (the Israeli courts portal, נט המשפט), active only on court.gov.il pages. It helps the user save and organize case information from the portal: download the case documents they select (PDF or Word, in a ZIP with a CSV index, or to their own Google Drive), export hearing schedules (CSV/ICS, or sync to a Google Calendar they choose, including a judge's hearing list shown as a calendar), and get to cases faster (quick case locate, search by source-case number, local favorites). All processing happens in the user's browser over their own portal session.
+```
+
 Hebrew (matches the listing language):
 ```
-הורדה ושמירה של מסמכים ודיונים מתיק בנט המשפט שהמשתמש/ת מחובר/ת אליו — לקובץ ZIP אחד עם אינדקס ו/או ל-Google Drive.
+כלי עבודה לנט המשפט: הורדה ושמירה של מסמכים ודיונים מתיקים — ל-ZIP עם אינדקס, ל-Google Drive או ליומן Google — ואיתור מהיר של תיקים. פועל רק בעמודי נט המשפט.
 ```
 
-### Permission Justifications
+### Permission justifications
 
-**`downloads`**
-```
-Used to save the output the extension assembles in the browser — the ZIP of selected PDFs plus its CSV index — to the user's computer. Without it there is no way to deliver the file the extension just built in memory.
-```
+The manifest requests exactly `activeTab`, `storage`, `identity`, plus host
+access to `https://*.court.gov.il/*` and `https://www.googleapis.com/*`. It
+does **not** request `downloads`: files are saved with a Blob URL and an
+anchor click. If the dashboard still shows a `downloads` justification from
+an older version, it no longer applies.
 
 **`activeTab`**
 ```
-The content scripts (content/list-panel.js, content/hearings-panel.js, content/header-sync.js and the adapters under content/adapters/) read the document / hearing list inside the Net HaMishpat page the user is currently viewing, to build the in-page selection panel. activeTab is used instead of the broader "tabs" permission because the extension only acts on the page the user already opened, and only after the user interacts with the in-page panel or the toolbar icon.
+The content scripts (content/list-panel.js, content/hearings-panel.js, content/case-open.js, content/favorites.js, content/header-sync.js and the adapters under content/adapters/) read the document / hearing list on the Net HaMishpat page the user is currently viewing, to build the in-page selection panels. The toolbar popup uses activeTab to hand a quick-locate request or a source-case lookup to the Net HaMishpat tab the user has open. activeTab is used instead of the broader "tabs" permission because the extension only acts on the page the user already opened, after the user interacts with it.
 ```
 
 **`storage`**
 ```
-Persists configuration preferences only (shared/settings.js): destination selection, the chosen Google Drive folder id/name, a dedupe toggle, the master on/off toggle, and Google Calendar field/template preferences. No document content, cookies, or PII is ever written to storage.
+Stored locally in chrome.storage.local, never transmitted: the user's settings (download destinations, Drive folder, document format and file-naming options, Google Calendar choice and event templates, in-page vs floating layout, the on/off switch), the user's list of favorite cases, the results of a source-case lookup the user ran, and the resume record of an interrupted download (the ids of documents already saved, so a re-run continues where it stopped). No document content, cookies or credentials are stored.
 ```
 
 **`identity`**
 ```
-Used in background/service-worker.js (chrome.identity.getAuthToken) to obtain a Google OAuth token, ONLY when the user explicitly enables an optional Google destination — uploading the files to their own Google Drive, or syncing their hearings to their own Google Calendar. Not used at all if the user stays on the default local-ZIP destination.
+Used in background/service-worker.js (chrome.identity.getAuthToken) to obtain a Google OAuth token, ONLY when the user explicitly connects an optional Google destination — uploading files to their own Google Drive, or syncing their hearings to their own Google Calendar. Not used at all if the user stays on the default local-ZIP destination.
 ```
 
 ### Host permission justifications
 
-**`https://securesso.court.gov.il/*`**
+**`https://*.court.gov.il/*`**
 ```
-The authenticated Net HaMishpat portal that hosts the lawyer's case views (national-ID login). The extension reads the document/hearing list on these pages and fetches the items the user selected from this same origin (riding the user's existing session).
-```
-
-**`https://secure.court.gov.il/*`**
-```
-The SECOND authenticated Net HaMishpat portal — identical Net HaMishpat application, reached via the smart-card login instead of national-ID. Same behavior as securesso.court.gov.il: read the case document/hearing list and fetch the selected items from this same origin, on the user's existing session. Needed so lawyers who sign in with a smart card can use the extension.
-```
-
-**`https://www.court.gov.il/*`**
-```
-The PUBLIC Net HaMishpat portal (the same web app, no login). Included so the extension is available there too — chiefly so reviewers can load and test the UI without lawyer credentials. Same read-the-list / fetch-selected-items behavior, scoped to this origin.
+Net HaMishpat is served from three hosts on this domain: the public portal (www.court.gov.il, no login) and the two authenticated portals (securesso.court.gov.il and secure.court.gov.il, for national-ID and smart-card login). It is the same application on all three. The content scripts read the case document / hearing grids on these pages and re-issue the site's own requests to fetch the items the user selected, from the same origin and over the user's existing session. Nothing outside court.gov.il is touched.
 ```
 
 **`https://www.googleapis.com/*`**
 ```
-Used only when the user enables a Google destination: Drive uploads (files.create) and, if turned on, Calendar events. No Google call is made unless the user signs in and turns the destination on.
+Used only when the user connects a Google destination: Drive uploads (files.create) and Calendar events. No Google call is made unless the user signs in and turns the destination on.
 ```
 
 > NOTE (v0.17.4): the broad `optional_host_permissions` (`https://*/*`, `http://*/*`)
@@ -83,9 +86,9 @@ Used only when the user enables a Google destination: Drive uploads (files.creat
 > in-depth host-permission review.
 
 ### Google OAuth scopes (requested only on explicit sign-in)
-- `https://www.googleapis.com/auth/drive.file` — access only files the extension created (Drive uploads).
-- `https://www.googleapis.com/auth/drive.metadata.readonly` — read folder names for the built-in Drive folder picker.
-- `https://www.googleapis.com/auth/calendar` — create/update the user's hearing events in a calendar they choose. The sync also READS events in that calendar, limited to the date range of the hearings being synced, so a rescheduled hearing updates its existing entry instead of adding a duplicate.
+- `https://www.googleapis.com/auth/drive.file`: access only files the extension created (Drive uploads).
+- `https://www.googleapis.com/auth/drive.metadata.readonly`: read folder names for the optional custom-folder picker in Drive settings.
+- `https://www.googleapis.com/auth/calendar`: create/update the user's hearing events in a calendar they choose. The sync also READS events in that calendar, limited to the date range of the hearings being synced, so a rescheduled hearing updates its existing entry instead of adding a duplicate.
 
 ### Data Usage Declarations (tick the boxes truthfully)
 
@@ -108,31 +111,81 @@ Used only when the user enables a Google destination: Drive uploads (files.creat
 
 ---
 
-## 2. Listing
+## 2. Store listing — paste-ready, field by field
 
-### Visibility
-**Unlisted** (direct-link install only)
+Source of truth for the copy: [`STORE_LISTING.md`](STORE_LISTING.md). Hebrew is
+the primary listing language; English is the secondary one.
 
-### Homepage URL
+### Package-controlled fields (not editable in the dashboard)
+
+| Field | Where it comes from | Current value | Proposed value |
+|---|---|---|---|
+| Title | `extension_name` in `src/_locales/he/messages.json` | `לץ המשפט` | unchanged |
+| Summary | `extension_description` in `src/_locales/he/messages.json` (≤132) | `הורדה ושמירה של מסמכים ודיונים מתיקים בנט המשפט — לקובץ אחד עם אינדקס ו/או ל-Google Drive.` | `הורדת מסמכי תיק מנט המשפט ל-ZIP או ל-Drive, דיונים ל-CSV/ICS וליומן Google, יומן שופט/ת, איתור תיק ומועדפים. הכול מקומי בדפדפן.` (127 chars) |
+
+In the current dashboard the title and summary are read from the uploaded
+package's manifest, so the new summary reaches the store only with the
+**next release** that changes `extension_description`. That isn't done in
+this change, because a release (version bump + upload) needs your go-ahead.
+Firefox reads the same string as the add-on's default summary. If your
+dashboard turns out to let you edit the summary directly, paste the proposed
+value there.
+
+### Dashboard fields
+
+**Description**: Hebrew listing. Paste the block under
+`## עברית → ### Detailed description` in [`STORE_LISTING.md`](STORE_LISTING.md),
+from "לץ המשפט מוסיף לנט המשפט…" through the "כלי עצמאי ולא רשמי…" line.
+
+**Description**: English listing (Add language → English). Paste the block
+under `## English → ### Detailed description`, from "לץ המשפט ("the Court
+Jester")…" through the "An independent, unofficial tool…" line.
+
+**Category**
+```
+Productivity
+```
+
+**Language**
+```
+Hebrew (עברית)
+```
+
+**Visibility**: keep the current setting. The last recorded value was
+**Unlisted** (direct-link install only). Change it only if you mean to.
+
+**Homepage URL**
 ```
 https://www.z-g.co.il/court-downloader
 ```
 
-### Terms of Service URL
+**Support URL**: the old value pointed at the retired `court_downloader` repo.
 ```
-https://www.z-g.co.il/court-downloader/terms
-```
-
-### Support URL
-```
-https://github.com/zomer-g/court_downloader/issues
+https://github.com/zomer-g/letz-hamishpat-extension/issues
 ```
 
-### Graphic assets (in marketing/cws/, 24-bit PNG, no alpha)
-- Store icon 128×128 → `icons/128.png`
-- Screenshots 1280×800 → `1-select.png`, `2-progress.png`, `3-popup.png`, `4-folderpicker.png`, `5-hearings.png`
-- Small promo tile 440×280 → `promo-small.png`
-- Marquee promo tile 1400×560 → `promo-marquee.png`
+### Screenshots (1280×800, 24-bit PNG, no alpha): CWS takes at most 5
+
+Delete the existing five, then upload in this order. All files are in
+`docs/screenshots/`, generated by `src/marketing/generate.js`.
+
+| Slot | File | Caption (for your own reference; CWS shows no captions) |
+|---|---|---|
+| 1 | `hero.png` | Overview: the eight tools on one card |
+| 2 | `documents.png` | Documents panel: all decisions ticked, PDF/Word, ZIP + Drive |
+| 3 | `hearings.png` | "הדיונים שלי" export: CSV/ICS and "ל-Google" |
+| 4 | `judge.png` | Judge calendar, week view, on the public portal |
+| 5 | `locate.png` | Quick locate + favorites |
+
+Not used on CWS (the 5-slot limit), but available to swap in:
+`calendar.png` (Google Calendar settings), `source-cases.png` (source-case
+lookup), `floating.png` (floating window + resumable run).
+
+### Other graphic assets (unchanged; not in this repo)
+- Store icon 128×128 → `src/icons/128.png` (comes from the package).
+- Small promo tile 440×280 and marquee 1400×560: the files listed here before
+  (`marketing/cws/promo-*.png`) are not in this repo. Leave the tiles already
+  uploaded in place. This refresh does not produce new ones.
 
 ---
 
