@@ -12,6 +12,7 @@ const MODULES = [
   './cal-sync.test.js',
   './csv.test.js',
   './settings.test.js',
+  './api-key-vault.test.js',
   './net-court.test.js',
   './hearings.test.js',
   './judge-bg.test.js',

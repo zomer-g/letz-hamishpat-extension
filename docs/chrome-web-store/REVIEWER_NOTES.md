@@ -70,7 +70,7 @@ Every outbound network call in the extension:
 | `content/list-panel.js` (postDocument) | `form.action` → `https://securesso.court.gov.il/Ngcs.Web.Secured/…aspx` | Always (core docs flow) | Trigger the page's own document-open postback. **Same origin as the source page.** |
 | `content/list-panel.js` (fetchAllImages) | `https://securesso.court.gov.il/Ngcs.Web.Secured/Viewer/NGCSViewerPage.aspx/GetAllImages` | Always (core docs flow) | Get the selected document's page images to build the PDF. **Same origin.** |
 | `content/hearings-panel.js` | page's own form (securesso, same origin) | Hearings flow | Drive the date-range postback before reading the grid. |
-| `background/service-worker.js` (uploadServer / testServer) | the endpoint the user typed | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. |
+| `background/service-worker.js` (uploadServer / testServer) | the endpoint the user saved | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. The key is stored AES-GCM-encrypted (non-extractable key in the extension's IndexedDB) and decrypted only here; content scripts never receive it. |
 | `background/service-worker.js` (Drive: connect/list/ensureFolder/listDocIds/upload) | `https://www.googleapis.com/drive/v3/…`, `…/upload/drive/v3/…`, `…/oauth2/v3/userinfo` | Only if user enables Google Drive | Verify account, browse folders, dedupe, upload files. Scope `drive.file` + `drive.metadata.readonly`. |
 | `background/service-worker.js` (Calendar: list/create/import/patch) | `https://www.googleapis.com/calendar/v3/…` | Only if user enables Calendar sync | List/create the chosen calendar; list existing events within the synced date range; import new hearings and patch ones that moved. Scope `calendar`. |
 
@@ -111,7 +111,7 @@ A screencast of the full authenticated flow can be supplied on request.
 |---|---|---|
 | `downloads` | `service-worker.js`, content scripts | Save the assembled ZIP / CSV / ICS. |
 | `activeTab` | `content/list-panel.js`, `content/hearings-panel.js`, adapters | Read the list on the active page. |
-| `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. |
+| `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. The optional API key is stored only as ciphertext (`cd_api_secrets`), never in plain text and never in `storage.sync`. No new permission: WebCrypto and IndexedDB need none. |
 | `identity` | `service-worker.js` (getAuthToken) | Google OAuth, only for the optional Drive/Calendar destinations. |
 | host `securesso.court.gov.il` | content scripts | Fetch the user-selected items from the source host. |
 | host `www.googleapis.com` | `service-worker.js` | Drive/Calendar, when enabled. |

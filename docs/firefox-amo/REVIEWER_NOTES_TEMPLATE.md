@@ -58,6 +58,12 @@ court.gov.il — the site the user is already on.
   "storage"
       The user's own settings (chosen destinations, filename templates) and
       the resume record of an interrupted download. Local only.
+      The optional personal-server API key is stored only as AES-GCM
+      ciphertext + IV (key "cd_api_secrets"); the encryption key is a
+      non-extractable CryptoKey in the add-on's own IndexedDB. It is decrypted
+      only in background/service-worker.js (uploadToServer / testServer) and
+      is never passed to content scripts. WebCrypto and IndexedDB need no
+      permission; none was added.
 
   "activeTab"
       Lets the toolbar popup act on the tab the user is looking at.

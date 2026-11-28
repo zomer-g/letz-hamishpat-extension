@@ -8,7 +8,8 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
   const $ = (id) => document.getElementById(id);
   const els = {
     local: $('dest-local'), server: $('dest-server'), drive: $('dest-drive'),
-    apiEndpoint: $('api-endpoint'), apiKey: $('api-key'), apiSave: $('api-save'), apiTest: $('api-test'), apiStatus: $('api-status'),
+    apiEndpoint: $('api-endpoint'), apiKey: $('api-key'),
+    apiKeySaved: $('api-key-saved'), apiKeyReplace: $('api-key-replace'), apiKeyDelete: $('api-key-delete'), apiKeyNote: $('api-key-note'), apiSave: $('api-save'), apiTest: $('api-test'), apiStatus: $('api-status'),
     apiCard: $('api-card'), driveCard: $('drive-card'),
     driveConnect: $('drive-connect'), driveDisconnect: $('drive-disconnect'), driveStatus: $('drive-status'), driveSkip: $('drive-skip'),
     driveSkipRow: $('drive-skip-row'), driveTargetName: $('drive-target-name'),
@@ -39,6 +40,17 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
 
   function prof() { return window.CD.getProfile(settings, activeProfile); }
 
+  // Masked API-key field: the stored key never comes back to the popup.
+  const keyField = window.CD.bindApiKeyField(
+    { savedRow: els.apiKeySaved, input: els.apiKey, replaceBtn: els.apiKeyReplace, deleteBtn: els.apiKeyDelete, note: els.apiKeyNote },
+    {
+      profile: () => activeProfile,
+      onChanged: async (r) => {
+        settings = await window.CD.getSettings(); renderProfile();
+        setStatus(els.apiStatus, (r && r.ok) ? '✓ נמחק' : 'מחיקה נכשלה', (r && r.ok) ? 'ok' : 'err');
+      },
+    });
+
   // Render the current profile's values into the shared inputs.
   function renderProfile() {
     const p = prof();
@@ -46,7 +58,7 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
     els.server.checked = !!p.destinations.server;
     els.drive.checked = !!p.destinations.drive;
     els.apiEndpoint.value = p.server.endpoint || '';
-    els.apiKey.value = p.server.apiKey || '';
+    keyField.render(p.server);
     els.driveSkip.checked = activeProfile === 'documents' ? !!(p.dedupe && p.dedupe.driveSkipExisting) : false;
     if (els.driveTargetName) els.driveTargetName.textContent = p.drive.folderName || 'מסמכי נט המשפט';
     if (els.profileTag) els.profileTag.textContent = activeProfile === 'documents' ? 'מסמכים' : 'דיונים';
@@ -87,7 +99,10 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
   els.apiSave.addEventListener('click', async () => {
     const ep = els.apiEndpoint.value.trim();
     if (ep) { const ok = await reqPerm(ep); if (!ok) { setStatus(els.apiStatus, 'נדרשת הרשאה לכתובת', 'err'); return; } }
-    await saveProfile({ server: { endpoint: ep, apiKey: els.apiKey.value } });
+    await saveProfile({ server: { endpoint: ep } });
+    const k = await keyField.commit(); // encrypted by the service worker
+    settings = await window.CD.getSettings(); renderProfile();
+    if (!k.ok) { setStatus(els.apiStatus, 'המפתח לא נשמר: ' + (k.error || '').slice(0, 40), 'err'); return; }
     setStatus(els.apiStatus, '✓ נשמר', 'ok');
     setTimeout(() => setStatus(els.apiStatus, ''), 2000);
   });
@@ -98,7 +113,7 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
     if (!ep) { setStatus(els.apiStatus, 'הזן כתובת', 'err'); return; }
     if (!(await reqPerm(ep))) { setStatus(els.apiStatus, 'נדרשת הרשאה', 'err'); return; }
     setStatus(els.apiStatus, 'בודק…', 'muted');
-    chrome.runtime.sendMessage({ type: 'cd/testServer', endpoint: ep, apiKey: els.apiKey.value }, (r) => {
+    chrome.runtime.sendMessage({ type: 'cd/testServer', profile: activeProfile, endpoint: ep, apiKey: keyField.pendingKey() }, (r) => {
       if (chrome.runtime.lastError) { setStatus(els.apiStatus, 'שגיאה', 'err'); return; }
       if (r && r.ok) setStatus(els.apiStatus, '✓ הגיע (' + r.status + ')', 'ok');
       else setStatus(els.apiStatus, 'נכשל: ' + ((r && r.error) || '').slice(0, 24), 'err');

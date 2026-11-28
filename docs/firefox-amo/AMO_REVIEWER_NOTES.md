@@ -73,7 +73,7 @@ No other behavioral changes.
 |---|---|---|---|
 | `content/list-panel.js` | `https://securesso.court.gov.il/Ngcs.Web.Secured/…` | Always (core docs flow) | Trigger postback + fetch document page images. **Same origin.** |
 | `content/hearings-panel.js` | page's own form (securesso, same origin) | Hearings flow | Drive the date-range postback before reading the grid. |
-| `background/service-worker.js` (`uploadServer` / `testServer`) | the endpoint the user typed | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. |
+| `background/service-worker.js` (`uploadServer` / `testServer`) | the endpoint the user saved | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. The key is stored AES-GCM-encrypted (non-extractable key in the add-on's IndexedDB) and decrypted only here; content scripts never receive it. |
 | `background/service-worker.js` (Drive) | `https://www.googleapis.com/drive/v3/…`, `…/upload/drive/v3/…`, `…/oauth2/v3/userinfo` | Only if user enables Google Drive | Verify account, browse folders, dedupe, upload files. Scopes: `drive.file` + `drive.metadata.readonly`. |
 | `background/service-worker.js` (Calendar) | `https://www.googleapis.com/calendar/v3/…` | Only if user enables Calendar sync | List/create calendar; list existing events in the synced date range; import new events and patch moved ones. Scope: `calendar`. |
 | `background/service-worker.js` (OAuth) | `https://accounts.google.com/o/oauth2/v2/auth` | Only when user clicks "Connect to Google" | Implicit-flow consent window (`launchWebAuthFlow`). |
@@ -135,7 +135,7 @@ contact `guy@z-g.co.il`.
 | Permission / scope | Used by | Why |
 |---|---|---|
 | `activeTab` | `content/list-panel.js`, `content/hearings-panel.js`, adapters | Read the list on the active page. |
-| `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. |
+| `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. The optional API key is stored only as ciphertext (`cd_api_secrets`). |
 | `identity` | `service-worker.js` (`launchWebAuthFlow`) | Google OAuth, only for the optional Drive/Calendar destinations. |
 | host `securesso.court.gov.il` | content scripts | Fetch user-selected items from the source host. |
 | host `www.court.gov.il` | content scripts | New public portal endpoints (same product). |

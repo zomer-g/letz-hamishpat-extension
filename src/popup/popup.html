@@ -43,7 +43,13 @@
     <section class="pu-card" id="api-card" style="display:none">
       <div class="pu-card__h">שרת API</div>
       <input type="url" id="api-endpoint" placeholder="https://your-server/api/v1/intake" />
-      <input type="password" id="api-key" placeholder="מפתח API (X-API-Key)" autocomplete="off" />
+      <div class="pu-row" id="api-key-saved" style="display:none">
+        <span dir="ltr">••••••••</span> <span>מפתח שמור</span>
+        <button class="pu-btn pu-btn--ghost" id="api-key-replace" type="button">החלף מפתח</button>
+        <button class="pu-btn pu-btn--ghost" id="api-key-delete" type="button">מחק מפתח</button>
+      </div>
+      <input type="password" id="api-key" placeholder="מפתח API (X-API-Key)" autocomplete="off" spellcheck="false" />
+      <span class="pu-status err" id="api-key-note" style="display:none"></span>
       <div class="pu-row">
         <button class="pu-btn" id="api-save">שמור API</button>
         <button class="pu-btn pu-btn--ghost" id="api-test">בדיקה</button>
@@ -194,6 +200,7 @@
   </main>
 
   <script src="../shared/settings.js"></script>
+  <script src="../shared/api-key-field.js"></script>
   <script src="../shared/case-locator.js"></script>
   <script src="../shared/csv.js"></script>
   <script src="popup.js"></script>

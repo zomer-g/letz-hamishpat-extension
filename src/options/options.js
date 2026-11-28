@@ -9,6 +9,8 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
   const els = {
     local: $('dest-local'), server: $('dest-server'), drive: $('dest-drive'),
     endpoint: $('server-endpoint'), apikey: $('server-apikey'),
+    apikeySaved: $('server-apikey-saved'), apikeyReplace: $('server-apikey-replace'),
+    apikeyDelete: $('server-apikey-delete'), apikeyNote: $('server-apikey-note'),
     serverTest: $('server-test'), serverStatus: $('server-status'),
     driveConnect: $('drive-connect'), driveDisconnect: $('drive-disconnect'), driveAccount: $('drive-account'), driveSkip: $('drive-skip'),
     driveSkipRow: $('drive-skip-row'), driveTargetName: $('drive-target-name'),
@@ -35,13 +37,25 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
 
   function prof() { return window.CD.getProfile(settings, activeProfile); }
 
+  // Masked API-key field: the stored key never comes back to this page.
+  const keyField = window.CD.bindApiKeyField(
+    { savedRow: els.apikeySaved, input: els.apikey, replaceBtn: els.apikeyReplace, deleteBtn: els.apikeyDelete, note: els.apikeyNote },
+    {
+      profile: () => activeProfile,
+      onChanged: async (r) => {
+        settings = await window.CD.getSettings(); renderProfile();
+        if (r && r.ok) setStatus(els.serverStatus, '✓ המפתח נמחק', 'ok');
+        else setStatus(els.serverStatus, 'מחיקה נכשלה: ' + ((r && r.error) || ''), 'err');
+      },
+    });
+
   function renderProfile() {
     const p = prof();
     els.local.checked = !!p.destinations.localZip;
     els.server.checked = !!p.destinations.server;
     els.drive.checked = !!p.destinations.drive;
     els.endpoint.value = p.server.endpoint || '';
-    els.apikey.value = p.server.apiKey || '';
+    keyField.render(p.server);
     if (els.driveSkip) els.driveSkip.checked = activeProfile === 'documents' ? !!(p.dedupe && p.dedupe.driveSkipExisting) : false;
     if (els.driveTargetName) els.driveTargetName.textContent = p.drive.folderName || 'מסמכי נט המשפט';
     if (els.profileNote) {
@@ -86,12 +100,16 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
     // so it is intentionally NOT part of this patch (avoid overwriting it).
     const partial = {
       destinations: { localZip: els.local.checked, server: els.server.checked, drive: els.drive.checked },
-      server: { endpoint: endpoint, apiKey: els.apikey.value },
+      server: { endpoint: endpoint },
     };
     if (activeProfile === 'documents') {
       partial.dedupe = { driveSkipExisting: els.driveSkip ? els.driveSkip.checked : true };
     }
     settings = await window.CD.saveSettings(window.CD.profilePatch(activeProfile, partial));
+    const k = await keyField.commit(); // encrypted by the service worker
+    settings = await window.CD.getSettings();
+    renderProfile();
+    if (!k.ok) { setStatus(els.saveStatus, 'ההגדרות נשמרו, אך המפתח לא נשמר: ' + (k.error || ''), 'err'); return; }
     setStatus(els.saveStatus, '✓ נשמר (' + (activeProfile === 'documents' ? 'מסמכים' : 'דיונים') + ')', 'ok');
     setTimeout(() => setStatus(els.saveStatus, ''), 2500);
   });
@@ -107,10 +125,10 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
     }
     setStatus(els.serverStatus, 'בודק…', 'muted');
     chrome.runtime.sendMessage(
-      { type: 'cd/testServer', endpoint, apiKey: els.apikey.value },
+      { type: 'cd/testServer', profile: activeProfile, endpoint, apiKey: keyField.pendingKey() },
       (resp) => {
         if (chrome.runtime.lastError) { setStatus(els.serverStatus, 'שגיאה: ' + chrome.runtime.lastError.message, 'err'); return; }
-        if (resp && resp.ok) setStatus(els.serverStatus, '✓ הגיע לשרת (קוד ' + resp.status + ')', 'ok');
+        if (resp && resp.ok) setStatus(els.serverStatus, '✓ הגיע לשרת (קוד ' + resp.status + ')' + (resp.keyIncluded ? '' : ' — נבדק ללא מפתח'), 'ok');
         else setStatus(els.serverStatus, 'נכשל: ' + ((resp && resp.error) || 'no response'), 'err');
       }
     );

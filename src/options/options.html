@@ -47,9 +47,16 @@
       <label class="cdo-field">כתובת ה־endpoint
         <input type="url" id="server-endpoint" placeholder="https://your-server.example.com/api/v1/intake">
       </label>
-      <label class="cdo-field">מפתח API (X-API-Key)
-        <input type="password" id="server-apikey" placeholder="••••••••" autocomplete="off">
-      </label>
+      <div class="cdo-field">מפתח API (X-API-Key)
+        <div class="cdo-row" id="server-apikey-saved" style="display:none">
+          <span dir="ltr" aria-label="מפתח שמור">••••••••</span> <span class="cdo-hint">מפתח שמור (מוצפן)</span>
+          <button class="cdo-btn" id="server-apikey-replace" type="button">החלף מפתח</button>
+          <button class="cdo-btn" id="server-apikey-delete" type="button">מחק מפתח</button>
+        </div>
+        <input type="password" id="server-apikey" placeholder="הדבק כאן את המפתח" autocomplete="off" spellcheck="false">
+        <span class="cdo-status err" id="server-apikey-note" style="display:none"></span>
+      </div>
+      <p class="cdo-hint">המפתח נשמר מוצפן במחשב שלך ולא מוצג שוב לאחר השמירה.</p>
       <button class="cdo-btn" id="server-test">בדיקת חיבור</button>
       <span class="cdo-status" id="server-status"></span>
     </section>
@@ -161,6 +168,7 @@
   </main>
 
   <script src="../shared/settings.js"></script>
+  <script src="../shared/api-key-field.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

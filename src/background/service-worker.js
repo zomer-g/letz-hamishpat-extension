@@ -6,7 +6,8 @@ if (typeof browser !== 'undefined' && browser !== globalThis.chrome) {
 
 // Service worker — handles network egress that content scripts can't do:
 //   • POST documents (multipart) to the user's configured server endpoint
-//     (host-permission-privileged fetch, granted at runtime via options page).
+//     (host-permission-privileged fetch, granted at runtime via options page),
+//     attaching the API key, which is stored encrypted and decrypted only here.
 //   • Upload documents to Google Drive via chrome.identity OAuth.
 //   • Connectivity test + Drive connect for the options page.
 //
@@ -42,9 +43,267 @@ function abToUint8(ab) { return ab instanceof Uint8Array ? ab : new Uint8Array(a
 function b64ToU8(b64) { const bin = atob(b64); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; }
 function bytesFromMsg(m) { return (m && m.bytesB64 != null) ? b64ToU8(m.bytesB64) : abToUint8(m && m.bytes); }
 
+// ── Personal API server key: encrypted at rest ────────────────────────────
+// What this does and does not protect. An extension cannot hide a secret from
+// its own code, so the goal is narrower and concrete:
+//   (a) the key never sits as plain text in chrome.storage.local on disk;
+//   (b) it never reaches the content scripts that run inside court.gov.il —
+//       they ask for an upload and this worker attaches the key itself;
+//   (c) it never appears in logs, error messages, settings reads or the UI.
+//
+// How. One AES-GCM-256 key, generated here with extractable:false and kept in
+// the extension origin's IndexedDB. Content scripts can't reach it: their
+// IndexedDB is the court site's. Only the ciphertext + a fresh random 96-bit
+// IV per save live in chrome.storage.local, under CD_SECRETS_KEY — never inside
+// cd_settings. The profile name is bound in as AES-GCM additional data, so a
+// documents ciphertext can't be replayed into the hearings slot.
+//
+// Decryption happens in exactly two places: uploadToServer and testServer.
+// Everything else — settings pages, content scripts — sees only the
+// non-secret per-profile state in CD_KEY_STATE_KEY ('set' | 'lost').
+const CD_SECRETS_KEY = 'cd_api_secrets';      // { documents?: {v,iv,ct}, hearings?: {v,iv,ct} }
+const CD_KEY_STATE_KEY = 'cd_api_key_state';  // { documents?: 'set'|'lost', hearings?: … }
+const VAULT_DB = 'cd_vault';
+const VAULT_STORE = 'keys';
+const VAULT_KEY_ID = 'api-key-aes-gcm-v1';
+const API_PROFILES = ['documents', 'hearings'];
+const API_KEY_LOST_MSG = 'לא ניתן לפענח את מפתח ה-API השמור (ייתכן שנתוני התוסף נוקו). יש להזין את המפתח מחדש בהגדרות.';
+const VAULT_UNAVAILABLE_MSG = 'האחסון המוצפן של התוסף אינו זמין בדפדפן זה — לא ניתן לשמור את מפתח ה-API.';
+
+function u8ToB64(u8) { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+function _localGet(keys) { return new Promise((res) => chrome.storage.local.get(keys, (v) => res(v || {}))); }
+function _localSet(obj) { return new Promise((res) => chrome.storage.local.set(obj, () => res())); }
+function _isProfile(p) { return API_PROFILES.indexOf(p) >= 0; }
+function _profileServer(settings, profile) {
+  const s = settings || {};
+  return profile === 'hearings' ? ((s.hearings && s.hearings.server) || {}) : (s.server || {});
+}
+// Only the error's class name ever leaves this worker in a log line — never
+// its message, which could in principle quote a header value.
+function _errName(e) { return (e && e.name) || 'Error'; }
+// Belt and braces for anything that does go back to a caller.
+function redactSecret(text, secret) {
+  const t = String(text == null ? '' : text);
+  return secret ? t.split(secret).join('[redacted]') : t;
+}
+function _vaultError(code, message) { const e = new Error(message); e.code = code; return e; }
+
+// Every operation that reads-modifies-writes the secret records runs through
+// one queue, so a migration and a "replace key" click can't interleave.
+let _secretsQueue = Promise.resolve();
+function _serial(fn) {
+  const run = _secretsQueue.then(fn, fn);
+  _secretsQueue = run.catch(() => {});
+  return run;
+}
+
+// IndexedDB — the CryptoKey is stored as an object (structured clone keeps it
+// non-extractable); it is never exported.
+function _idbOpen() {
+  return new Promise((resolve, reject) => {
+    let req;
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) throw new Error('IndexedDB unavailable');
+      req = indexedDB.open(VAULT_DB, 1);
+    } catch (e) { return reject(_vaultError('VAULT_UNAVAILABLE', VAULT_UNAVAILABLE_MSG)); }
+    req.onupgradeneeded = () => { try { req.result.createObjectStore(VAULT_STORE); } catch (e) {} };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(_vaultError('VAULT_UNAVAILABLE', VAULT_UNAVAILABLE_MSG));
+    req.onblocked = () => reject(_vaultError('VAULT_UNAVAILABLE', VAULT_UNAVAILABLE_MSG));
+  });
+}
+function _idbReq(db, mode, op) {
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(VAULT_STORE, mode);
+      const req = op(tx.objectStore(VAULT_STORE));
+      let val;
+      req.onsuccess = () => { val = req.result; };
+      tx.oncomplete = () => resolve(val);
+      tx.onerror = tx.onabort = () => reject(_vaultError('VAULT_UNAVAILABLE', VAULT_UNAVAILABLE_MSG));
+    } catch (e) { reject(_vaultError('VAULT_UNAVAILABLE', VAULT_UNAVAILABLE_MSG)); }
+  });
+}
+
+// Returns the CryptoKey, or null when there is none and create is false.
+// Throws VAULT_UNAVAILABLE when IndexedDB itself can't be used — callers treat
+// that as transient and never as "the key is gone".
+async function _vaultKey(create) {
+  const db = await _idbOpen();
+  try {
+    const existing = await _idbReq(db, 'readonly', (st) => st.get(VAULT_KEY_ID));
+    if (existing || !create) return existing || null;
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await _idbReq(db, 'readwrite', (st) => st.put(key, VAULT_KEY_ID));
+    return key;
+  } finally { try { db.close(); } catch (e) {} }
+}
+
+function _aad(profile) { return new TextEncoder().encode('cd-api-key:' + profile); }
+
+async function _encryptWith(key, profile, plaintext) {
+  const iv = crypto.getRandomValues(new Uint8Array(12)); // fresh IV on EVERY save
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: _aad(profile) },
+    key, new TextEncoder().encode(plaintext));
+  return { v: 1, iv: u8ToB64(iv), ct: u8ToB64(new Uint8Array(ct)) };
+}
+
+async function _decryptWith(key, profile, rec) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToU8(rec.iv), additionalData: _aad(profile) },
+    key, b64ToU8(rec.ct));
+  return new TextDecoder().decode(pt);
+}
+
+async function _readSecretRecords() {
+  const r = await _localGet([CD_SECRETS_KEY, CD_KEY_STATE_KEY]);
+  return {
+    secrets: Object.assign({}, r[CD_SECRETS_KEY] || {}),
+    state: Object.assign({}, r[CD_KEY_STATE_KEY] || {}),
+  };
+}
+
+// Strip any legacy plaintext apiKey from cd_settings for the given profiles,
+// then read back to confirm it is really gone. Returns true on confirmed removal.
+async function _removeLegacyPlaintext(profiles) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const raw = ((await _localGet('cd_settings')).cd_settings) || {};
+    let changed = false;
+    for (const p of profiles) {
+      const srv = _profileServer(raw, p);
+      if (Object.prototype.hasOwnProperty.call(srv, 'apiKey')) { delete srv.apiKey; changed = true; }
+    }
+    if (changed) await _localSet({ cd_settings: raw });
+    const check = ((await _localGet('cd_settings')).cd_settings) || {};
+    if (profiles.every((p) => !Object.prototype.hasOwnProperty.call(_profileServer(check, p), 'apiKey'))) return true;
+  }
+  return false;
+}
+
+// Encrypt + store, then decrypt what was actually written and compare, so we
+// never report success (or delete a plaintext copy) on a record we can't read.
+async function _storeApiKey(profile, plaintext) {
+  const { secrets, state } = await _readSecretRecords();
+  let key = await _vaultKey(false);
+  if (!key) {
+    key = await _vaultKey(true);
+    // A brand-new vault key means any ciphertext already stored was made with a
+    // key that no longer exists: mark those slots lost instead of leaving
+    // undecryptable data that looks valid.
+    for (const p of API_PROFILES) {
+      if (p !== profile && secrets[p] && secrets[p].ct) { secrets[p] = { lost: true }; state[p] = 'lost'; }
+    }
+  }
+  secrets[profile] = await _encryptWith(key, profile, plaintext);
+  state[profile] = 'set';
+  await _localSet({ [CD_SECRETS_KEY]: secrets, [CD_KEY_STATE_KEY]: state });
+  const back = (await _readSecretRecords()).secrets[profile];
+  const roundTrip = back && back.ct ? await _decryptWith(key, profile, back) : null;
+  if (roundTrip !== plaintext) throw _vaultError('VERIFY_FAILED', 'אימות ההצפנה נכשל — המפתח לא נשמר.');
+}
+
+function validateApiKeyInput(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return { ok: false, error: 'המפתח ריק.' };
+  if (v.length > 4096) return { ok: false, error: 'המפתח ארוך מדי.' };
+  // Must be sendable as an HTTP header value (printable ASCII).
+  if (!/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(v)) return { ok: false, error: 'המפתח מכיל תווים שאינם חוקיים בכותרת HTTP.' };
+  return { ok: true, value: v };
+}
+
+function setApiKey(profile, value) {
+  return _serial(async () => {
+    if (!_isProfile(profile)) return { ok: false, error: 'bad profile' };
+    const val = validateApiKeyInput(value);
+    if (!val.ok) return { ok: false, error: val.error };
+    try { await _storeApiKey(profile, val.value); }
+    catch (e) { return { ok: false, code: e.code || 'ERROR', error: e.code ? e.message : 'שמירת המפתח נכשלה.' }; }
+    await _removeLegacyPlaintext([profile]);
+    return { ok: true };
+  });
+}
+
+function clearApiKey(profile) {
+  return _serial(async () => {
+    if (!_isProfile(profile)) return { ok: false, error: 'bad profile' };
+    const { secrets, state } = await _readSecretRecords();
+    delete secrets[profile]; delete state[profile];
+    await _localSet({ [CD_SECRETS_KEY]: secrets, [CD_KEY_STATE_KEY]: state });
+    const removed = await _removeLegacyPlaintext([profile]);
+    return removed ? { ok: true } : { ok: false, error: 'מחיקת המפתח לא אומתה.' };
+  });
+}
+
+// One-time (but idempotent, safe to re-run) migration of a pre-0.20 plaintext
+// key out of cd_settings. On any failure the plaintext is LEFT IN PLACE so the
+// user loses nothing; the log line carries the profile and error class only.
+function migrateLegacyApiKeys() {
+  return _serial(async () => {
+    const raw = ((await _localGet('cd_settings')).cd_settings) || {};
+    const done = [], failed = [];
+    for (const p of API_PROFILES) {
+      const srv = _profileServer(raw, p);
+      if (!Object.prototype.hasOwnProperty.call(srv, 'apiKey')) continue;
+      const legacy = typeof srv.apiKey === 'string' ? srv.apiKey : '';
+      if (!legacy) { done.push(p); continue; } // empty placeholder — just drop it
+      try { await _storeApiKey(p, legacy); done.push(p); }
+      catch (e) { failed.push(p); console.error('[cd] API key migration failed (profile ' + p + '): ' + _errName(e) + ' — plaintext kept, will retry'); }
+    }
+    if (done.length && !(await _removeLegacyPlaintext(done))) {
+      console.error('[cd] API key migration: plaintext copy could not be removed from storage');
+      return { ok: false, migrated: done, failed };
+    }
+    return { ok: failed.length === 0, migrated: done, failed };
+  });
+}
+
+// The key to send for a profile: '' when none is configured. Throws
+// API_KEY_LOST when a ciphertext exists but its vault key is gone (the user
+// cleared site data, a profile reset …) — the slot is then marked 'lost' so
+// the settings page can ask for the key again. A transient IndexedDB failure
+// throws VAULT_UNAVAILABLE and marks nothing.
+async function _apiKeyForUse(profile) {
+  await _migrationReady;
+  const { secrets } = await _readSecretRecords();
+  const rec = secrets[profile];
+  if (rec && rec.lost) throw _vaultError('API_KEY_LOST', API_KEY_LOST_MSG);
+  if (rec && rec.ct) {
+    const key = await _vaultKey(false);
+    let plain = null;
+    if (key) { try { plain = await _decryptWith(key, profile, rec); } catch (e) { plain = null; } }
+    if (plain != null) return plain;
+    await _serial(async () => {
+      const cur = await _readSecretRecords();
+      cur.secrets[profile] = { lost: true }; cur.state[profile] = 'lost';
+      await _localSet({ [CD_SECRETS_KEY]: cur.secrets, [CD_KEY_STATE_KEY]: cur.state });
+    });
+    throw _vaultError('API_KEY_LOST', API_KEY_LOST_MSG);
+  }
+  // Migration failed earlier (e.g. no IndexedDB): keep the feature working
+  // with the plaintext copy it deliberately left behind.
+  const raw = ((await _localGet('cd_settings')).cd_settings) || {};
+  const legacy = _profileServer(raw, profile).apiKey;
+  return typeof legacy === 'string' ? legacy : '';
+}
+
+// Settings pages (popup / options / about) are extension pages; content
+// scripts report the court page as their URL. Key management is page-only.
+function _fromExtensionPage(sender) {
+  try {
+    const base = chrome.runtime.getURL('');
+    return !!sender && sender.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.indexOf(base) === 0;
+  } catch (e) { return false; }
+}
+
 // ── Server upload (multipart/form-data) ───────────────────────────────────
+// The endpoint comes from the stored profile — never from the message — so a
+// content script can't be talked into sending the key somewhere else.
 async function uploadToServer(msg) {
-  const { endpoint, apiKey, filename, meta, mimeType } = msg;
+  const profile = _isProfile(msg.profile) ? msg.profile : 'documents';
+  const { filename, meta, mimeType } = msg;
+  const raw = ((await _localGet('cd_settings')).cd_settings) || {};
+  const endpoint = _profileServer(raw, profile).endpoint;
+  if (!endpoint) throw new Error('לא הוגדרה כתובת שרת');
+  const apiKey = await _apiKeyForUse(profile); // decrypt: here …
   const form = new FormData();
   const blob = new Blob([bytesFromMsg(msg)], { type: mimeType || 'application/pdf' });
   form.append('file', blob, filename);
@@ -54,23 +313,64 @@ async function uploadToServer(msg) {
   }
   const headers = {};
   if (apiKey) headers['X-API-Key'] = apiKey;
-  const res = await fetch(endpoint, { method: 'POST', headers, body: form });
+  let res;
+  try { res = await fetch(endpoint, { method: 'POST', headers, body: form }); }
+  catch (e) { throw new Error(redactSecret((e && e.message) || 'network error', apiKey)); }
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return { status: res.status };
 }
 
-async function testServer({ endpoint, apiKey }) {
-  // Lightweight reachability check — POST an empty probe; any HTTP response
-  // (even 4xx) proves the endpoint is reachable and CORS/permission is OK.
-  const headers = { 'X-CD-Probe': '1' };
-  if (apiKey) headers['X-API-Key'] = apiKey;
+// Connectivity test from a settings page. msg.apiKey is a replacement key the
+// user has typed but not saved yet; otherwise the stored key is used — and
+// only if the endpoint being tested is on the saved endpoint's origin, so a
+// typo in the address can't ship the key to a stranger.
+async function testServer(msg) {
+  const profile = _isProfile(msg.profile) ? msg.profile : 'documents';
+  const endpoint = String(msg.endpoint || '');
+  let apiKey = '', keyIncluded = false;
   try {
-    const res = await fetch(endpoint, { method: 'POST', headers, body: new FormData() });
-    return { ok: true, status: res.status };
+    if (msg.apiKey) {
+      const val = validateApiKeyInput(msg.apiKey);
+      if (!val.ok) return { ok: false, error: val.error };
+      apiKey = val.value;
+    } else {
+      const raw = ((await _localGet('cd_settings')).cd_settings) || {};
+      let sameOrigin = false;
+      try { sameOrigin = new URL(endpoint).origin === new URL(_profileServer(raw, profile).endpoint || '').origin; } catch (e) {}
+      if (sameOrigin) apiKey = await _apiKeyForUse(profile); // … and here.
+    }
   } catch (e) {
-    return { ok: false, error: e.message || String(e) };
+    return { ok: false, code: e.code || 'ERROR', error: e.code ? e.message : 'שגיאה בקריאת המפתח' };
+  }
+  const headers = { 'X-CD-Probe': '1' };
+  if (apiKey) { headers['X-API-Key'] = apiKey; keyIncluded = true; }
+  try {
+    // Any HTTP response (even 4xx) proves the endpoint is reachable.
+    const res = await fetch(endpoint, { method: 'POST', headers, body: new FormData() });
+    return { ok: true, status: res.status, keyIncluded };
+  } catch (e) {
+    return { ok: false, error: redactSecret((e && e.message) || String(e), apiKey) };
   }
 }
+
+// Run the migration as soon as the worker starts (install, update, browser
+// start and every idle wake-up all start it), and again whenever a plaintext
+// key reappears in cd_settings — e.g. written back by a content script that
+// read the settings a moment before the migration ran.
+function _hasLegacyKey(settings) {
+  return API_PROFILES.some((p) => {
+    const srv = _profileServer(settings, p);
+    return Object.prototype.hasOwnProperty.call(srv, 'apiKey');
+  });
+}
+const _migrationReady = migrateLegacyApiKeys().catch(() => {});
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.cd_settings && _hasLegacyKey(changes.cd_settings.newValue || {})) {
+      migrateLegacyApiKeys().catch(() => {});
+    }
+  });
+} catch (e) {}
 
 // ── Google auth ────────────────────────────────────────────────────────────
 // Two browsers, two mechanisms, one interface. Chrome has identity.getAuthToken
@@ -538,11 +838,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       switch (msg.type) {
-        case 'cd/testServer': return sendResponse(await testServer(msg));
+        case 'cd/testServer':
+          if (!_fromExtensionPage(sender)) return sendResponse({ ok: false, error: 'forbidden' });
+          return sendResponse(await testServer(msg));
+        // Key management: settings pages only. Responses never carry the key.
+        case 'cd/apiKeySet':
+          if (!_fromExtensionPage(sender)) return sendResponse({ ok: false, error: 'forbidden' });
+          return sendResponse(await setApiKey(msg.profile, msg.apiKey));
+        case 'cd/apiKeyClear':
+          if (!_fromExtensionPage(sender)) return sendResponse({ ok: false, error: 'forbidden' });
+          return sendResponse(await clearApiKey(msg.profile));
         case 'cd/driveConnect': return sendResponse(await driveConnect());
         case 'cd/driveConnectFull': return sendResponse(await driveConnectFull());
         case 'cd/disconnectGoogle': return sendResponse(await disconnectGoogle());
-        case 'cd/uploadServer': await uploadToServer(msg); return sendResponse({ ok: true });
+        case 'cd/uploadServer':
+          try { await uploadToServer(msg); return sendResponse({ ok: true }); }
+          catch (e) { return sendResponse({ ok: false, code: (e && e.code) || undefined, error: (e && e.message) || 'upload failed' }); }
         case 'cd/driveEnsureFolder': { const r = await ensureDriveFolder(msg); return sendResponse({ ok: true, id: r.id, name: r.name }); }
         case 'cd/driveListDocIds': { const r = await driveListDocIds(msg); return sendResponse({ ok: true, ids: r.ids }); }
         case 'cd/driveListFolders': { const r = await driveListFolders(msg); return sendResponse({ ok: true, folders: r.folders }); }
