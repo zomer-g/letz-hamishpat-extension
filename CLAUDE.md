@@ -133,5 +133,7 @@ MV3 forbids remote code — all third-party code must be vendored under `vendor/
   (`AMO_PUBLISH_GUIDE.md`, `AMO_LISTING.md`, `AMO_REVIEWER_NOTES.md`,
   `SETUP_FIREFOX.md`). Keep them current when behavior or permissions change —
   a permission change means BOTH stores' declarations need review.
-- `docs/screenshots/` is shared by both stores (1280×800). Regenerate via the
-  marketing template rather than hand-editing PNGs.
+- `docs/screenshots/` is shared by both stores (1280×800, 24-bit RGB, no alpha).
+  Regenerate with `node src/marketing/generate.js` (real panels on fixture
+  pages, fictional data — see `src/marketing/README.md`) rather than
+  hand-editing PNGs.
