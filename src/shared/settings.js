@@ -11,13 +11,13 @@
 // {
 //   // ── documents profile (top level, legacy layout) ──
 //   destinations: { localZip: bool, server: bool, drive: bool },
-//   server: { endpoint: string, apiKey: string },
+//   server: { endpoint: string },
 //   drive:  { folderId: string, folderName: string },
 //   dedupe: { driveSkipExisting: bool },
 //   // ── hearings profile ──
 //   hearings: {
 //     destinations: { localZip: bool, server: bool, drive: bool },
-//     server: { endpoint: string, apiKey: string },
+//     server: { endpoint: string },
 //     drive:  { folderId: string, folderName: string }
 //   }
 // }
@@ -25,8 +25,21 @@
 // Use CD.getProfile(settings, name) to read either profile uniformly, and
 // CD.profilePatch(name, partial) to build a saveSettings() patch targeting
 // the right profile.
+//
+// The personal-server API key is NOT part of these settings. It is stored
+// encrypted by the service worker (cd_api_secrets) and never decrypted outside
+// it. What callers here get instead, on each profile's `server`, are two
+// read-only flags derived from the non-secret cd_api_key_state record:
+//   hasApiKey  — a key is configured for this profile;
+//   apiKeyLost — a key was configured but can no longer be decrypted (the
+//                user must enter it again).
+// getSettings() never returns a key, and saveSettings() never writes one: an
+// `apiKey` in a patch is dropped. Keys are set/cleared only by messaging the
+// service worker (cd/apiKeySet, cd/apiKeyClear) from an extension page.
 
 (function (root) {
+  const KEY_STATE = 'cd_api_key_state';
+  const DERIVED = ['apiKey', 'hasApiKey', 'apiKeyLost'];
   const DEFAULTS = {
     // Master on/off switch, toggled live from the "לץ המשפט" header button.
     // When false, every injected widget is hidden across the whole domain
@@ -47,7 +60,7 @@
     // FIRST and LAST page. Forces PDF format.
     defenseMode: false,
     destinations: { localZip: true, server: false, drive: false },
-    server: { endpoint: '', apiKey: '' },
+    server: { endpoint: '' },
     drive: { folderId: '', folderName: '' },
     // Dedupe: when uploading to Drive, skip documents already present in the
     // target sub-folder (matched by stable document id, not filename).
@@ -55,7 +68,7 @@
     // Separate destination profile for hearing exports.
     hearings: {
       destinations: { localZip: true, server: false, drive: false },
-      server: { endpoint: '', apiKey: '' },
+      server: { endpoint: '' },
       drive: { folderId: '', folderName: '' },
     },
     // Google Calendar sync (account-level — one calendar/"layer" for the
@@ -104,23 +117,63 @@
     return out;
   }
 
-  function getSettings() {
+  function serverOf(obj, profile) {
+    if (!obj || typeof obj !== 'object') return null;
+    if (profile === 'hearings') return (obj.hearings && typeof obj.hearings === 'object' && obj.hearings.server && typeof obj.hearings.server === 'object') ? obj.hearings.server : null;
+    return (obj.server && typeof obj.server === 'object') ? obj.server : null;
+  }
+
+  // Deep copy with every key-related field removed from both profiles' server
+  // blocks. Applied to everything read for callers and to every patch written.
+  function stripSecrets(obj) {
+    const out = deepMerge({}, obj || {});
+    ['documents', 'hearings'].forEach((p) => {
+      const srv = serverOf(out, p);
+      if (srv) DERIVED.forEach((k) => { delete srv[k]; });
+    });
+    return out;
+  }
+
+  // Public view: defaults + stored values, no key, plus the two flags. A legacy
+  // plaintext key that the service worker hasn't migrated yet still counts as
+  // "has a key" — but its value is dropped here, never handed out.
+  function view(raw, keyState) {
+    const out = deepMerge(DEFAULTS, stripSecrets(raw));
+    const st = keyState || {};
+    ['documents', 'hearings'].forEach((p) => {
+      const legacy = serverOf(raw, p);
+      const srv = serverOf(out, p);
+      srv.hasApiKey = st[p] === 'set' || !!(legacy && typeof legacy.apiKey === 'string' && legacy.apiKey);
+      srv.apiKeyLost = st[p] === 'lost' && !srv.hasApiKey;
+    });
+    return out;
+  }
+
+  function readRaw() {
     return new Promise((resolve) => {
       try {
-        chrome.storage.local.get('cd_settings', (data) => {
-          resolve(deepMerge(DEFAULTS, (data && data.cd_settings) || {}));
+        chrome.storage.local.get(['cd_settings', KEY_STATE], (data) => {
+          resolve({ raw: (data && data.cd_settings) || {}, keyState: (data && data[KEY_STATE]) || {} });
         });
       } catch (e) {
-        resolve(deepMerge(DEFAULTS, {}));
+        resolve({ raw: {}, keyState: {} });
       }
     });
   }
 
+  function getSettings() {
+    return readRaw().then((r) => view(r.raw, r.keyState));
+  }
+
+  // Merge into what is actually stored (not into the public view), so a
+  // pre-migration plaintext key left there is not destroyed by an unrelated
+  // save before the service worker has encrypted it. The patch itself can
+  // never add a key.
   function saveSettings(partial) {
-    return getSettings().then((cur) => {
-      const merged = deepMerge(cur, partial);
+    return readRaw().then((r) => {
+      const merged = deepMerge(r.raw, stripSecrets(partial));
       return new Promise((resolve) => {
-        chrome.storage.local.set({ cd_settings: merged }, () => resolve(merged));
+        chrome.storage.local.set({ cd_settings: merged }, () => resolve(view(merged, r.keyState)));
       });
     });
   }
@@ -159,5 +212,6 @@
   root.CD.getSettings = getSettings;
   root.CD.saveSettings = saveSettings;
   root.CD.getProfile = getProfile;
+  root.CD.stripSecrets = stripSecrets;
   root.CD.profilePatch = profilePatch;
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -627,7 +627,7 @@
     const h = (state.settings && state.settings.hearings) || {};
     return {
       destinations: h.destinations || { localZip: true, server: false, drive: false },
-      server: h.server || { endpoint: '', apiKey: '' },
+      server: h.server || { endpoint: '' },
       drive: h.drive || { folderId: '', folderName: '' },
     };
   }
@@ -1163,20 +1163,20 @@
 
       // Destination: server (hearings profile endpoint/key)
       const serverEp = dests.server && prof.server && prof.server.endpoint;
-      const serverKey = (prof.server && prof.server.apiKey) || '';
       let sOk = 0, sFail = 0;
       if (dests.server) {
         if (!serverEp) { summary.push('שרת ✗ (לא הוגדרה כתובת — ⚙)'); }
         else {
           setStatus('מעלה לשרת…');
           const meta = { kind: 'hearings', tag: nameStem, mode: state.mode };
-          const r1 = await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: serverKey,
+          const r1 = await sendToSW({ type: 'cd/uploadServer', profile: 'hearings',
             filename: csvFileName, bytes: csvBytes, mimeType: 'text/csv', meta: meta });
           if (r1 && r1.ok) sOk++; else sFail++;
-          const r2 = await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: serverKey,
+          const r2 = await sendToSW({ type: 'cd/uploadServer', profile: 'hearings',
             filename: icsFileName, bytes: icsBytes, mimeType: 'text/calendar', meta: meta });
           if (r2 && r2.ok) sOk++; else sFail++;
-          summary.push('שרת ' + (sFail ? '⚠ ' + sOk + '/' + (sOk + sFail) : '✓ ' + sOk));
+          const keyLost = [r1, r2].some((r) => r && r.code === 'API_KEY_LOST');
+          summary.push(keyLost ? 'שרת ✗ (יש להזין מחדש את מפתח ה-API — ⚙)' : 'שרת ' + (sFail ? '⚠ ' + sOk + '/' + (sOk + sFail) : '✓ ' + sOk));
         }
       }
 

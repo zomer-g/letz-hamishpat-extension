@@ -39,17 +39,17 @@ async function run(t) {
     await CD.saveSettings({ server: { endpoint: 'https://x.example' } });
     const s1 = await CD.getSettings();
     t.eq('endpoint saved', s1.server.endpoint, 'https://x.example');
-    t.eq('apiKey sibling preserved (empty default)', s1.server.apiKey, '');
+    t.ok('no apiKey field in the public view', !('apiKey' in s1.server));
+    t.eq('hasApiKey flag false by default', s1.server.hasApiKey, false);
 
-    await CD.saveSettings({ server: { apiKey: 'secret' } });
+    await CD.saveSettings({ dedupe: { driveSkipExisting: false } });
     const s2 = await CD.getSettings();
-    t.eq('apiKey saved', s2.server.apiKey, 'secret');
-    t.eq('endpoint NOT clobbered by apiKey save', s2.server.endpoint, 'https://x.example');
+    t.eq('endpoint NOT clobbered by a sibling save', s2.server.endpoint, 'https://x.example');
 
     await CD.saveSettings({ documentFormat: 'doc' });
     const s3 = await CD.getSettings();
     t.eq('top-level scalar saved', s3.documentFormat, 'doc');
-    t.eq('nested server still intact', s3.server.apiKey, 'secret');
+    t.eq('nested server still intact', s3.server.endpoint, 'https://x.example');
   }
 
   t.section('settings: getProfile');

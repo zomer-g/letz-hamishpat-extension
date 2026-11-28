@@ -499,7 +499,7 @@
     }
     if (dests.localZip) newPart();
 
-    let ok = 0, sOk = 0, sFail = 0, dOk = 0, dFail = 0, dSkip = 0, sessionExpired = false;
+    let ok = 0, sOk = 0, sFail = 0, dOk = 0, dFail = 0, dSkip = 0, sessionExpired = false, sKeyLost = false;
     const allRows = []; // index of SUCCEEDED docs; still-failed docs appended at the end
     // Why the last document failed, so the run can report the truth instead of
     // blaming a rate limit for everything (see viewerMisses below).
@@ -562,7 +562,7 @@
         partRows.push(row);
         if (partBytes >= MAX_PART_BYTES || partCount >= MAX_PART_DOCS) { setStatus('שומר חלק ' + partIndex + '…'); await flushPart(false); newPart(); }
       }
-      if (serverEp) { const r = await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: (state.settings.server.apiKey || ''), filename, bytes, meta }); if (r && r.ok) sOk++; else sFail++; }
+      if (serverEp) { const r = await sendToSW({ type: 'cd/uploadServer', profile: 'documents', filename, bytes, meta }); if (r && r.ok) sOk++; else { sFail++; if (r && r.code === 'API_KEY_LOST') sKeyLost = true; } }
       if (dests.drive && driveReady) {
         if (driveSkipExisting && driveExistingIds.has(String(it.docId))) { dSkip++; }
         else { const r = await sendToSW({ type: 'cd/uploadDrive', folderId: driveTargetId, filename, bytes, docId: it.docId }); if (r && r.ok) { dOk++; driveExistingIds.add(String(it.docId)); } else dFail++; }
@@ -635,14 +635,15 @@
         if (r && r.ok) dOk++; else dFail++;
       }
       if (serverEp) {
-        await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: (state.settings.server.apiKey || ''), filename: idxName, bytes: csvBytes, mimeType: 'text/csv', meta: { caseId, kind: 'index' } });
+        await sendToSW({ type: 'cd/uploadServer', profile: 'documents', filename: idxName, bytes: csvBytes, mimeType: 'text/csv', meta: { caseId, kind: 'index' } });
       }
     }
     saveDone(pkey, done);
 
     const summary = [];
     if (dests.localZip) summary.push('ZIP ✓ (' + (partIndex - 1) + ' חלקים)');
-    if (serverEp) summary.push('שרת ' + (sFail ? '⚠ ' + sOk + '/' + (sOk + sFail) : '✓ ' + sOk));
+    if (serverEp && sKeyLost) summary.push('שרת ✗ (יש להזין מחדש את מפתח ה-API — ⚙)');
+    else if (serverEp) summary.push('שרת ' + (sFail ? '⚠ ' + sOk + '/' + (sOk + sFail) : '✓ ' + sOk));
     else if (dests.server) summary.push('שרת ✗ (לא הוגדרה כתובת — ⚙)');
     if (dests.drive) {
       if (!driveReady) summary.push('Drive ✗ (' + (driveSetupErr || 'לא מחובר — ⚙').slice(0, 30) + ')');
@@ -932,7 +933,7 @@
       // skipDrive: this doc is already in the Drive folder (dedup) — still deliver
       // it to disk/server, just don't re-upload it to Drive.
       if (driveReady && !skipDrive) await sendToSW({ type: 'cd/uploadDrive', folderId: driveTargetId, filename: nm, bytes: bufOf(u8), mimeType: 'application/octet-stream', docId: item ? item.docId : undefined });
-      if (serverEp) await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: (state.settings.server.apiKey || ''), filename: nm, bytes: bufOf(u8), mimeType: 'application/octet-stream', meta: { caseId, kind: 'word', docType: listLabel } });
+      if (serverEp) await sendToSW({ type: 'cd/uploadServer', profile: 'documents', filename: nm, bytes: bufOf(u8), mimeType: 'application/octet-stream', meta: { caseId, kind: 'word', docType: listLabel } });
       if (item) indexRows.push(csvRow(indexRows.length + 1, nm, item, 'הורד', ''));
     }
 
@@ -1042,7 +1043,7 @@
         const csvBytes = new TextEncoder().encode(csv).buffer;
         const idxName = 'index_' + sanitize(nameStem, 100) + '.csv';
         if (driveReady) await sendToSW({ type: 'cd/uploadDrive', folderId: driveTargetId, filename: idxName, bytes: csvBytes, mimeType: 'text/csv' });
-        if (serverEp) await sendToSW({ type: 'cd/uploadServer', endpoint: serverEp, apiKey: (state.settings.server.apiKey || ''), filename: idxName, bytes: csvBytes, mimeType: 'text/csv', meta: { caseId, kind: 'index' } });
+        if (serverEp) await sendToSW({ type: 'cd/uploadServer', profile: 'documents', filename: idxName, bytes: csvBytes, mimeType: 'text/csv', meta: { caseId, kind: 'index' } });
       }
       // Save the combined ZIP to disk once.
       if (master && ok && !state.wordCancel) {

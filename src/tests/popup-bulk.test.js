@@ -25,7 +25,7 @@ function loadPopup(store, replies) {
     const r = replies && replies[m && m.type];
     if (cb) cb(r !== undefined ? r : { ok: true });
   };
-  ['shared/settings.js', 'shared/case-locator.js', 'shared/csv.js', 'popup/popup.js']
+  ['shared/settings.js', 'shared/api-key-field.js', 'shared/case-locator.js', 'shared/csv.js', 'popup/popup.js']
     .forEach((rel) => w.eval(readScript(rel)));
   return { w, d: w.document, sent, store: store || {} };
 }

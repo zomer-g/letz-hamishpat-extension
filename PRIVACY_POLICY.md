@@ -1,6 +1,6 @@
 # Privacy Policy — מוריד מסמכים אצווה (נט המשפט)
 
-_Last updated: 2026-06-05 · extension version 0.9.7_
+_Last updated: 2026-11-28 · extension version 0.20.0_
 
 > The canonical, user-facing Hebrew version lives at
 > `https://www.z-g.co.il/court-downloader/privacy` (source in `site/privacy.md`).
@@ -18,15 +18,31 @@ own computer or to a destination they configure themselves.
 - Packages documents into a ZIP with an `index.csv`, or hearings into CSV + ICS files, locally, then asks the browser to save them.
 
 ## Optional destinations (only when YOU enable them)
-- **API server** — if you enter an endpoint + key, each file is POSTed to *your* endpoint as `multipart/form-data` with an `X-API-Key` header. Endpoint and key are stored locally and used only for the destination you configured.
+- **API server** — if you enter an endpoint + key, each file is POSTed to *your* endpoint as `multipart/form-data` with an `X-API-Key` header. Endpoint and key are stored locally and used only for the destination you configured. The key is stored **encrypted** (see below) and is attached only to the endpoint saved in settings.
 - **Google Drive** — after you sign in (Google OAuth), files upload to a folder named **"מסמכי נט המשפט"** which the extension creates for you in My Drive the first time you connect. Scope `drive.file` (the default, non-sensitive scope) limits access to files the extension itself created — it cannot see or touch anything else in your Drive. If you open *Advanced Options → choose a custom destination folder*, the extension additionally requests `drive.metadata.readonly` so its built-in folder picker can show the names of folders you already own. That additional scope is requested only on that explicit click and you can decline it.
 - **Google Calendar** — if you enable calendar sync, the extension creates/updates hearing events in a calendar you choose (scope `calendar`), only on an action you initiate. Hearing data is written directly to your Google calendar.
 
 ## What is stored locally (chrome.storage.local)
 Configuration preferences only — never document content or PII: destination
-selection, the API endpoint + key you typed, the Drive folder id/name, the
+selection, the API endpoint you typed, the Drive folder id/name, the
 dedupe toggle, and the calendar-sync templates. All of it is deleted when you
 uninstall the extension.
+
+**The personal API key is not stored as plain text.** Since 0.20.0 it is
+encrypted with AES-GCM (WebCrypto). The encryption key is a non-extractable
+`CryptoKey` kept in the extension's own IndexedDB; `chrome.storage.local`
+holds only the ciphertext and its random IV, in a record separate from the
+other settings. The key is decrypted only inside the extension's background
+worker, at the moment of an upload or a connection test, and is never given
+to the scripts that run on court.gov.il pages, never shown again in the
+settings UI, and never written to logs or error messages. Nothing is ever
+stored in `chrome.storage.sync`. A plain-text key saved by an older version is
+encrypted and removed automatically on the first start after the update.
+
+This protects the key at rest and from the web page; it cannot protect it from
+someone who controls your browser profile while it is running. If you clear the
+extension's site data, the encryption key is lost and the extension will ask
+you to enter the API key again.
 
 ## What the extension does NOT do
 - ❌ No analytics, no telemetry, no error reporting.
