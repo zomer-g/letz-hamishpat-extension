@@ -24,14 +24,15 @@ A user who is signed into Net HaMishpat (`https://securesso.court.gov.il/Ngcs.We
                       |
        ├─ documents: list-panel.js POSTs the page's own __doPostBack form and
        │   the viewer's GetAllImages endpoint — SAME ORIGIN (securesso) — then
-       │   builds a PDF (jsPDF) and a ZIP (JSZip) IN THE PAGE, and saves via
-       │   chrome.downloads.
+       │   builds a PDF (jsPDF) and a ZIP (JSZip) IN THE PAGE, and saves it
+       │   with a Blob URL + anchor download (no `downloads` permission).
        ├─ hearings: hearings-panel.js reads the grid (and drives the page's own
-       │   date-range postback), builds CSV + ICS locally, saves via downloads.
+       │   date-range postback), builds CSV + ICS locally, saves via Blob URL.
        |
    (3) OPTIONAL destinations (only if the user turned them on) go through
        background/service-worker.js:
-       ├─ user API server  → POST multipart to the endpoint the user typed
+       ├─ user API server  → DISABLED in this version (hidden in the UI; no
+       │                      optional host permission is declared)
        ├─ Google Drive     → www.googleapis.com (OAuth, drive.file)
        └─ Google Calendar  → www.googleapis.com (OAuth, calendar)
                       |
@@ -39,8 +40,8 @@ A user who is signed into Net HaMishpat (`https://securesso.court.gov.il/Ngcs.We
         [user's local disk]  and/or  [the destination the user chose]
 
    ✗ No connection to any developer server, analytics, telemetry, or any
-     third-party endpoint. The only hosts ever contacted are securesso.court.gov.il,
-     www.googleapis.com (opt-in), and a user-typed endpoint (opt-in).
+     third-party endpoint. The only hosts ever contacted are Net HaMishpat (*.court.gov.il)
+     and www.googleapis.com (opt-in).
 ```
 
 ---
@@ -49,8 +50,8 @@ A user who is signed into Net HaMishpat (`https://securesso.court.gov.il/Ngcs.We
 
 | File | Responsibility |
 |---|---|
-| `manifest.json` | MV3 declaration. `downloads`, `activeTab`, `storage`, `identity`; host `securesso.court.gov.il` + `www.googleapis.com`; optional hosts `https://*/*`,`http://*/*`; OAuth scopes `drive.file`, `drive.metadata.readonly`, `calendar`. Content scripts match only `securesso.court.gov.il/Ngcs.Web.Secured/*`. |
-| `background/service-worker.js` | Handles ONLY the optional destinations: user API server (multipart POST), Google Drive (upload/list/create), Google Calendar (list/create/import). No court-site fetches happen here. |
+| `manifest.json` | MV3 declaration. `permissions`: `activeTab`, `storage`, `identity`. `host_permissions`: `https://*.court.gov.il/*`, `https://www.googleapis.com/*`. No `downloads`, no `optional_host_permissions`. OAuth scopes `drive.file`, `drive.metadata.readonly`, `calendar`. Content scripts match only `https://*.court.gov.il/*`. |
+| `background/service-worker.js` | Handles ONLY the optional destinations: Google Drive (upload/list/create), Google Calendar (list/create/import). No court-site fetches happen here. |
 | `content/list-panel.js` | Documents panel: selection UI, same-origin postback + GetAllImages fetch, jsPDF→ZIP assembly, progress/cancel/resume, routing to destinations. |
 | `content/hearings-panel.js` | Hearings panel: selection UI, CSV+ICS build, calendar-sync trigger, routing to destinations. |
 | `content/adapters/net-court.js` | Document folder DOM + per-folder `__doPostBack` argument derivation. |
@@ -70,7 +71,7 @@ Every outbound network call in the extension:
 | `content/list-panel.js` (postDocument) | `form.action` → `https://securesso.court.gov.il/Ngcs.Web.Secured/…aspx` | Always (core docs flow) | Trigger the page's own document-open postback. **Same origin as the source page.** |
 | `content/list-panel.js` (fetchAllImages) | `https://securesso.court.gov.il/Ngcs.Web.Secured/Viewer/NGCSViewerPage.aspx/GetAllImages` | Always (core docs flow) | Get the selected document's page images to build the PDF. **Same origin.** |
 | `content/hearings-panel.js` | page's own form (securesso, same origin) | Hearings flow | Drive the date-range postback before reading the grid. |
-| `background/service-worker.js` (uploadServer / testServer) | the endpoint the user typed | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. |
+| `background/service-worker.js` (uploadServer / testServer) | the endpoint the user typed | **Disabled** — the "server" destination is hidden in the UI and no optional host permission is declared | (Legacy) POST each file as `multipart/form-data` with `X-API-Key`. |
 | `background/service-worker.js` (Drive: connect/list/ensureFolder/listDocIds/upload) | `https://www.googleapis.com/drive/v3/…`, `…/upload/drive/v3/…`, `…/oauth2/v3/userinfo` | Only if user enables Google Drive | Verify account, browse folders, dedupe, upload files. Scope `drive.file` + `drive.metadata.readonly`. |
 | `background/service-worker.js` (Calendar: list/create/import/patch) | `https://www.googleapis.com/calendar/v3/…` | Only if user enables Calendar sync | List/create the chosen calendar; list existing events within the synced date range; import new hearings and patch ones that moved. Scope `calendar`. |
 
@@ -96,7 +97,7 @@ grep -RIn -e 'eval(' -e 'new Function(' -e 'src="http' -e 'executeScript' . --ex
 The core feature needs an authenticated Net HaMishpat session (smart-card / government SSO) a reviewer is unlikely to have. Without auth, a reviewer can still verify:
 
 1. Install via Load Unpacked.
-2. The content scripts match only `https://securesso.court.gov.il/Ngcs.Web.Secured/*`. On any other site, nothing is injected.
+2. The content scripts match only `https://*.court.gov.il/*` (the public portal `www.court.gov.il` needs no login). On any other site, nothing is injected.
 3. Even on a matching path, the panel mounts only when a document/hearing grid is present (the adapters' `matches()`/`detectMode()` return false on landing pages).
 4. Open the popup/options: destination toggles persist to `chrome.storage.local`. With every destination off (default), the extension issues ZERO non-court requests.
 5. Google sign-in (Drive/Calendar) is triggered only by an explicit user click; with no sign-in, no `googleapis.com` call is made.
@@ -109,14 +110,15 @@ A screencast of the full authenticated flow can be supplied on request.
 
 | Permission / scope | Used by | Why |
 |---|---|---|
-| `downloads` | `service-worker.js`, content scripts | Save the assembled ZIP / CSV / ICS. |
 | `activeTab` | `content/list-panel.js`, `content/hearings-panel.js`, adapters | Read the list on the active page. |
 | `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. |
 | `identity` | `service-worker.js` (getAuthToken) | Google OAuth, only for the optional Drive/Calendar destinations. |
-| host `securesso.court.gov.il` | content scripts | Fetch the user-selected items from the source host. |
-| host `www.googleapis.com` | `service-worker.js` | Drive/Calendar, when enabled. |
-| optional `https://*/*`,`http://*/*` | `service-worker.js` | Only if the user configures a personal API endpoint. |
+| host `https://*.court.gov.il/*` | content scripts | Run on Net HaMishpat (public `www`, authenticated `securesso` / `secure`) and fetch the user-selected items from that same origin. |
+| host `https://www.googleapis.com/*` | `service-worker.js` | Drive/Calendar, when enabled. |
 | scopes `drive.file`, `drive.metadata.readonly`, `calendar` | `service-worker.js` | Files it created; folder names for the picker; the user's hearing events (read back within the synced date range so reschedules update in place). |
+
+Not requested: `downloads` (files are saved via Blob URL + anchor) and any
+`optional_host_permissions` (the personal API-server destination is disabled).
 
 ---
 

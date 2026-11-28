@@ -27,7 +27,7 @@ destinations activate only when the user turns them on with their own credential
 
 ```
 firefox/
-├── manifest.json                 # MV3: downloads, activeTab, storage, identity
+├── manifest.json                 # MV3: activeTab, storage, identity
 ├── _locales/he/messages.json
 ├── icons/{16,48,128}.png
 ├── background/service-worker.js  # OPTIONAL destinations only: API server, Drive, Calendar
