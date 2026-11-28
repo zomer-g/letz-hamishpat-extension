@@ -53,8 +53,8 @@ he (Hebrew)
 - `activeTab` — קריאת הרשימה בלשונית הנוכחית, רק כשמשתמשים בתוסף.
 - `storage` — שמירת העדפות הגדרה בלבד.
 - `identity` — התחברות OAuth ל-Google, רק עבור יעדי Drive/Calendar האופציונליים.
-- מארח `securesso.court.gov.il` ו-`www.court.gov.il` — הורדת הפריטים שבחרת מאתר המקור.
-- מארח `www.googleapis.com` ו-`accounts.google.com` — Drive/Calendar כשמופעל, וחלון ההסכמה של גוגל.
+- מארח `https://*.court.gov.il/*` — פעולה בעמודי נט המשפט (הציבורי והמאובטחים) והורדת הפריטים שבחרת מאתר המקור.
+- מארח `https://www.googleapis.com/*` — Drive/Calendar כשמופעל. (חלון ההסכמה של גוגל, `accounts.google.com`, נפתח בחלון נפרד ואינו דורש הרשאת מארח.)
 
 **מי אנחנו**
 מפותח עצמאית על ידי עו"ד גיא זומר · guy@z-g.co.il

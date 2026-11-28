@@ -24,6 +24,7 @@ const MODULES = [
   './misc.test.js',
   './vendor.test.js',
   './dual-build.test.js',
+  './docs-permissions.test.js',
 ];
 
 (async () => {

@@ -35,10 +35,11 @@ Hebrew (matches the listing language):
 
 ### Permission Justifications
 
-**`downloads`**
-```
-Used to save the output the extension assembles in the browser — the ZIP of selected PDFs plus its CSV index — to the user's computer. Without it there is no way to deliver the file the extension just built in memory.
-```
+> The manifest declares exactly `activeTab`, `storage`, `identity` (below).
+> There is **no `downloads` permission** — files are saved via a Blob URL +
+> anchor download — so the dashboard should show no `downloads` field. If it
+> still does from an old submission, it disappears once this version is
+> uploaded.
 
 **`activeTab`**
 ```
@@ -57,19 +58,9 @@ Used in background/service-worker.js (chrome.identity.getAuthToken) to obtain a 
 
 ### Host permission justifications
 
-**`https://securesso.court.gov.il/*`**
+**`https://*.court.gov.il/*`**
 ```
-The authenticated Net HaMishpat portal that hosts the lawyer's case views (national-ID login). The extension reads the document/hearing list on these pages and fetches the items the user selected from this same origin (riding the user's existing session).
-```
-
-**`https://secure.court.gov.il/*`**
-```
-The SECOND authenticated Net HaMishpat portal — identical Net HaMishpat application, reached via the smart-card login instead of national-ID. Same behavior as securesso.court.gov.il: read the case document/hearing list and fetch the selected items from this same origin, on the user's existing session. Needed so lawyers who sign in with a smart card can use the extension.
-```
-
-**`https://www.court.gov.il/*`**
-```
-The PUBLIC Net HaMishpat portal (the same web app, no login). Included so the extension is available there too — chiefly so reviewers can load and test the UI without lawyer credentials. Same read-the-list / fetch-selected-items behavior, scoped to this origin.
+Net HaMishpat (the Israeli courts portal) is served from several hosts under court.gov.il, all running the same web app: the PUBLIC portal www.court.gov.il (no login — also lets reviewers load and test the UI without lawyer credentials) and the two AUTHENTICATED portals securesso.court.gov.il (national-ID login) and secure.court.gov.il (smart-card login). On these pages the content scripts read the document/hearing list and fetch the items the user selected from the same origin, riding the user's existing session. The wildcard is scoped to court.gov.il only; no other site is touched.
 ```
 
 **`https://www.googleapis.com/*`**
@@ -80,7 +71,9 @@ Used only when the user enables a Google destination: Drive uploads (files.creat
 > NOTE (v0.17.4): the broad `optional_host_permissions` (`https://*/*`, `http://*/*`)
 > was REMOVED. It previously backed an optional "send to my own API server"
 > destination, which is now hidden from the UI. Removing it avoids the
-> in-depth host-permission review.
+> in-depth host-permission review. The manifest declares no
+> `optional_host_permissions` at all — see OPEN ITEM in
+> `docs/PERMISSIONS.md` before re-enabling that destination.
 
 ### Google OAuth scopes (requested only on explicit sign-in)
 - `https://www.googleapis.com/auth/drive.file` — access only files the extension created (Drive uploads).

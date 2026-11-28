@@ -15,8 +15,7 @@ A user signed into Israel's Net HaMishpat court portal
 (`https://securesso.court.gov.il/Ngcs.Web.Secured/`) selects case materials
 and bulk-exports them: **documents** as one ZIP with a CSV index, and
 **hearing schedules** as CSV + ICS — locally by default, or to a destination
-the user configures (a personal API server, Google Drive, or Google
-Calendar).
+the user configures (Google Drive or Google Calendar).
 
 ## What's different from the Chrome version
 
@@ -25,7 +24,6 @@ Identical UX. Only difference is the Google OAuth path:
 | Chrome build                                            | Firefox build                                                |
 |---------------------------------------------------------|--------------------------------------------------------------|
 | `chrome.identity.getAuthToken` + `oauth2` in `manifest` | `browser.identity.launchWebAuthFlow` + Web-app client server |
-| `downloads` permission requested                        | Not requested (not used)                                     |
 | `oauth2` manifest block                                 | `browser_specific_settings.gecko.id`                         |
 
 No other behavioral changes.
@@ -62,9 +60,9 @@ No other behavioral changes.
         [user's local disk]  and/or  [the destination the user chose]
 
    ✗ No connection to any developer server, analytics, telemetry, or any
-     third-party endpoint. The only hosts ever contacted are securesso.court.gov.il,
-     accounts.google.com (OAuth window), www.googleapis.com (opt-in), and
-     a user-typed endpoint (opt-in).
+     third-party endpoint. The only hosts ever contacted are Net HaMishpat
+     (*.court.gov.il), accounts.google.com (OAuth window), and
+     www.googleapis.com (opt-in).
 ```
 
 ## Where data leaves the browser — exhaustive list
@@ -73,7 +71,7 @@ No other behavioral changes.
 |---|---|---|---|
 | `content/list-panel.js` | `https://securesso.court.gov.il/Ngcs.Web.Secured/…` | Always (core docs flow) | Trigger postback + fetch document page images. **Same origin.** |
 | `content/hearings-panel.js` | page's own form (securesso, same origin) | Hearings flow | Drive the date-range postback before reading the grid. |
-| `background/service-worker.js` (`uploadServer` / `testServer`) | the endpoint the user typed | Only if user enables the "server" destination | POST each file as `multipart/form-data` with `X-API-Key`. |
+| `background/service-worker.js` (`uploadServer` / `testServer`) | the endpoint the user typed | **Disabled** — the "server" destination is hidden in the UI and no optional host permission is declared | (Legacy) POST each file as `multipart/form-data` with `X-API-Key`. |
 | `background/service-worker.js` (Drive) | `https://www.googleapis.com/drive/v3/…`, `…/upload/drive/v3/…`, `…/oauth2/v3/userinfo` | Only if user enables Google Drive | Verify account, browse folders, dedupe, upload files. Scopes: `drive.file` + `drive.metadata.readonly`. |
 | `background/service-worker.js` (Calendar) | `https://www.googleapis.com/calendar/v3/…` | Only if user enables Calendar sync | List/create calendar; list existing events in the synced date range; import new events and patch moved ones. Scope: `calendar`. |
 | `background/service-worker.js` (OAuth) | `https://accounts.google.com/o/oauth2/v2/auth` | Only when user clicks "Connect to Google" | Implicit-flow consent window (`launchWebAuthFlow`). |
@@ -116,8 +114,8 @@ can still verify:
 
 1. **Install:** `about:debugging#/runtime/this-firefox` →
    *Load Temporary Add-on…* → pick `manifest.json`.
-2. Content scripts match only `https://securesso.court.gov.il/Ngcs.Web.Secured/*`
-   and `https://www.court.gov.il/*`. On any other site, nothing is injected.
+2. Content scripts match only `https://*.court.gov.il/*`. On any other site,
+   nothing is injected.
 3. Even on a matching path, the panel mounts only when a document/hearing
    grid is present (the adapters' `matches()` / `detectMode()` return false
    on landing pages).
@@ -137,12 +135,15 @@ contact `guy@z-g.co.il`.
 | `activeTab` | `content/list-panel.js`, `content/hearings-panel.js`, adapters | Read the list on the active page. |
 | `storage` | `shared/settings.js` (all surfaces) | Persist configuration preferences only. |
 | `identity` | `service-worker.js` (`launchWebAuthFlow`) | Google OAuth, only for the optional Drive/Calendar destinations. |
-| host `securesso.court.gov.il` | content scripts | Fetch user-selected items from the source host. |
-| host `www.court.gov.il` | content scripts | New public portal endpoints (same product). |
-| host `www.googleapis.com` | `service-worker.js` | Drive/Calendar, only when enabled by the user. |
-| host `accounts.google.com` | `service-worker.js` | The OAuth consent window opened by `launchWebAuthFlow`. |
+| host `https://*.court.gov.il/*` | content scripts | Run on Net HaMishpat (public `www`, authenticated `securesso` / `secure`) and fetch user-selected items from that same origin. |
+| host `https://www.googleapis.com/*` | `service-worker.js` | Drive/Calendar, only when enabled by the user. |
 | scopes `drive.file`, `drive.metadata.readonly` | `service-worker.js` | Files it created; folder names for the built-in picker. |
 | scope `calendar` | `service-worker.js` | The user's hearing events (only if calendar sync is enabled), including reading them back within the synced date range so a rescheduled hearing updates in place. |
+
+Same `permissions` / `host_permissions` as the Chrome build. Not requested:
+`downloads` (Blob URL + anchor) and any `optional_host_permissions`.
+`accounts.google.com` is not a host permission: `launchWebAuthFlow` opens it
+in its own browser window, which needs none.
 
 ## `web-ext lint` warnings — for the record
 
